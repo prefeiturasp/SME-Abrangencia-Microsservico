@@ -5,6 +5,8 @@ Esta seção descreve os modelos de leitura do **SME-Abrangencia-Microsservico**
 ## Relacionamento entre os modelos
 
 ```text
+UsuarioPerfil (usuario_perfil)
+
 Perfil ──────────► PerfilVinculoFuncional
    │
    └─────────────► AbrangenciaResolvida (mv_abrangencia_resolvida)
@@ -30,6 +32,7 @@ Perfil do CoreSSO, com o ramo de abrangência (`TipoAbrangencia`) que ele resolv
 | `eh_perfil_misto` | Boolean | Indica perfil misto. |
 | `atualizado_em` | DateTime | Data/hora da última atualização no pipeline. |
 | `eh_grupo_manual` | Boolean | Indica se o grupo é manual no contrato agregado. |
+| `tipo` | SmallInteger | Nível do perfil (`TipoPerfil`: 1 SME, 2 DRE, 3 UE); nulo quando o perfil não tem nível. |
 
 ## PerfilVinculoFuncional
 
@@ -48,16 +51,27 @@ Materialized view `mv_abrangencia_resolvida`. Representa uma linha de escopo já
 
 | Campo | Tipo | Descrição |
 |-------|------|-----------|
-| `usuario_abrangencia_id` | BigInteger | Identificador da linha de origem (PK no model). |
+| `usuario_abrangencia_id` | BigInteger | Identificador da linha de origem (parte da PK composta com `tipo_resolucao`). |
 | `login` | Text | RF ou CPF do usuário. |
 | `perfil_guid` | UUID | Perfil ao qual o registro pertence. |
 | `ano_letivo` | Integer | Ano letivo do escopo. |
-| `tipo_resolucao` | Text | Algoritmo usado na resolução, como `COMPACTA` ou `DETALHES`. |
+| `tipo_resolucao` | Text | Algoritmo usado na resolução, como `COMPACTA` ou `DETALHES` (parte da PK composta). |
 | `dre_codigo` / `ue_codigo` / `turma_codigo` | Text | Código EOL. |
 | `origem` | Text | Fonte do dado, usada em regras de projeção do escopo. |
 | `grupo_codigo` / `grupo_nome` | Integer/Text | Grupo do perfil no legado. |
 | `tipo_abrangencia` | Integer | Tipo de abrangência do perfil. |
 | `eh_perfil_manual` / `eh_perfil_misto` | Boolean | Flags agregadas do perfil. |
+
+## UsuarioPerfil
+
+Tabela `usuario_perfil`: posse de um perfil por um login em um ano letivo. A rota `nivel-acesso-vigente` só a consulta para saber se o login tem o perfil.
+
+| Campo | Tipo | Descrição |
+|-------|------|-----------|
+| `usuario_perfil_id` | BigInteger | Identificador da linha (PK). |
+| `login` | Text | Login do usuário. |
+| `perfil_guid` | UUID | Perfil possuído. |
+| `ano_letivo` | Integer | Ano letivo da posse. |
 
 ## UsuarioPorPerfil
 

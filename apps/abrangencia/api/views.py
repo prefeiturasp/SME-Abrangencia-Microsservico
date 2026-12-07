@@ -25,6 +25,7 @@ from apps.abrangencia.constants import (
     MSG_CODIGO_DRE_OBRIGATORIO,
     MSG_COMPORTAMENTO_INESPERADO,
     MSG_LOGIN_PERFIL_OBRIGATORIOS,
+    MSG_PERFIL_NAO_ENCONTRADO,
     MSG_PERFIL_OBRIGATORIO,
     MSG_TURMA_OBRIGATORIA,
     STATUS_NEGOCIO,
@@ -44,10 +45,12 @@ from apps.abrangencia.serializers import (
     DreVigenteUsuarioSerializer,
     EstruturaVigenteSerializer,
     GrupoCargosSerializer,
+    NivelAcessoVigenteSerializer,
     UsuarioPerfilsAbrangenciaSerializer,
 )
 from apps.abrangencia.services import (
     AbrangenciaService,
+    NivelAcessoNaoEncontradoError,
     PerfilInexistenteError,
 )
 from apps.core.api.responses import (
@@ -61,12 +64,23 @@ from apps.core.api.views import APIExternaView
 logger = logging.getLogger(__name__)
 
 _TAG = ["Abrangencia"]
+_TAG_USUARIO = ["AbrangenciaUsuario"]
 
 _PARAM_PERFIL = OpenApiParameter(
     "id_perfil", str, OpenApiParameter.PATH, description="GUID do perfil."
 )
 _PARAM_LOGIN = OpenApiParameter(
     "login", str, OpenApiParameter.PATH, description="RF do usuário."
+)
+_PARAM_LOGIN_RF_OU_CPF = OpenApiParameter(
+    "login",
+    str,
+    OpenApiParameter.PATH,
+    description="Login do usuário (RF ou CPF).",
+)
+
+_PARAM_PERFIL_GUID = OpenApiParameter(
+    "perfil_guid", str, OpenApiParameter.PATH, description="GUID do perfil."
 )
 
 _RESPOSTAS_COMPACTA = {
@@ -126,7 +140,7 @@ class DreVigenteView(APIView):
     """DRE da lotação ativa do RF do servidor."""
 
     @extend_schema(
-        tags=_TAG,
+        tags=_TAG_USUARIO,
         parameters=[_PARAM_LOGIN],
         responses={
             200: DreVigenteUsuarioSerializer,
@@ -162,11 +176,49 @@ class _RedeSmeView(APIExternaView):
         return super().handle_exception(exc)
 
 
+class NivelAcessoVigenteView(_RedeSmeView):
+    """Nível de acesso (SME, DRE ou UE) do login no perfil."""
+
+    @extend_schema(
+        tags=_TAG_USUARIO,
+        parameters=[_PARAM_LOGIN_RF_OU_CPF, _PARAM_PERFIL_GUID],
+        responses={
+            200: NivelAcessoVigenteSerializer,
+            400: OpenApiTypes.STR,
+            401: DetalheErroSerializer,
+            404: OpenApiTypes.STR,
+            503: DetalheErroSerializer,
+        },
+        description=(
+            "Nível de acesso do login no perfil, com DREs e UEs. "
+            "No nível SME as listas vêm vazias: acesso à rede inteira."
+        ),
+        operation_id="abrangencia_nivel_acesso_vigente",
+    )
+    def get(
+        self, _request: Request, login: str, perfil_guid: str
+    ) -> Response:
+        """Retorna o nível e o escopo do login, sem cache."""
+        if not login.strip() or _perfil_invalido(perfil_guid):
+            return resposta_mensagem(MSG_LOGIN_PERFIL_OBRIGATORIOS)
+        try:
+            dados = AbrangenciaService().nivel_acesso_vigente(
+                login, perfil_guid
+            )
+        except PerfilInexistenteError:
+            return resposta_mensagem(
+                MSG_PERFIL_NAO_ENCONTRADO, status.HTTP_404_NOT_FOUND
+            )
+        except NivelAcessoNaoEncontradoError as exc:
+            return resposta_mensagem(str(exc), status.HTTP_404_NOT_FOUND)
+        return Response(dados)
+
+
 class DadosFuncionaisView(APIView):
     """Cargos e unidades do RF."""
 
     @extend_schema(
-        tags=_TAG,
+        tags=_TAG_USUARIO,
         parameters=[
             OpenApiParameter(
                 "codigo_rf",
@@ -197,7 +249,7 @@ class _CompactaBaseView(_RedeSmeView):
     mensagem_perfil_inexistente: str = MSG_COMPORTAMENTO_INESPERADO
 
     def get(self, _request: Request, login: str, id_perfil: str) -> Response:
-        """Retorna as DREs, UEs e turmas a partir do login e perfil sem cache."""
+        """Retorna as DREs, UEs e turmas do login e perfil, sem cache."""
         if not login.strip() or _perfil_invalido(id_perfil):
             return resposta_mensagem(MSG_LOGIN_PERFIL_OBRIGATORIOS)
         try:

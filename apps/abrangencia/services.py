@@ -1,5 +1,6 @@
 """Servicos do dominio Abrangencia."""
 
+import logging
 from collections.abc import Mapping
 from typing import Any
 
@@ -7,6 +8,8 @@ from django.conf import settings
 
 from apps.abrangencia.constants import (
     GRUPO_COMUNICADOS_UE,
+    MSG_PERFIL_SEM_NIVEL,
+    MSG_SEM_POSSE_NO_ANO,
     ORIGEM_ATRIBUICAO_AULA,
     ORIGEM_CARGO_BASE,
     ORIGEM_CARGO_SOBREPOSTO,
@@ -14,15 +17,19 @@ from apps.abrangencia.constants import (
     TIPO_RESOLUCAO_COMPACTA,
     TIPO_RESOLUCAO_DETALHES,
     TipoAbrangencia,
+    TipoPerfil,
 )
 from apps.abrangencia.models import (
     AbrangenciaResolvida,
     Perfil,
     PerfilVinculoFuncional,
+    UsuarioPerfil,
     UsuarioPorPerfil,
     VinculoFuncional,
 )
 from apps.abrangencia.rede_sme import RedeSme, obter_rede_sme
+
+logger = logging.getLogger(__name__)
 
 _NIVEIS_VAZIOS_POR_TIPO_ABRANGENCIA: dict[int, frozenset[str]] = {
     TipoAbrangencia.PROFESSOR: frozenset({"idDres", "idUes", "idTurmas"}),
@@ -74,6 +81,10 @@ Codigos = list[str | None]
 
 class PerfilInexistenteError(Exception):
     """O GUID informado nao tem linha em `public.perfil`."""
+
+
+class NivelAcessoNaoEncontradoError(Exception):
+    """O login nao tem nivel de acesso no perfil; a mensagem diz o motivo."""
 
 
 def _sem_nulos(codigos: Codigos) -> list[str]:
@@ -354,6 +365,145 @@ class AbrangenciaService:
                 }
             )
         return list(usuarios.values())
+
+    def nivel_acesso_vigente(
+        self, login: str, perfil_guid: str
+    ) -> dict[str, Any]:
+        """Monta o nível de acesso do login no perfil, no ano letivo.
+
+        Args:
+            login: Login do usuário.
+            perfil_guid: GUID do perfil.
+
+        Returns:
+            `tipo`, `tipo_perfil`, `dres` e `ues`. Nível SME confere a
+            posse em `usuario_perfil` e devolve as listas vazias sem ler o
+            escopo. Nos níveis DRE e UE a linha COMPACTA prova a posse; sem
+            linha, `usuario_perfil` decide entre as listas vazias e o erro.
+
+        Raises:
+            PerfilInexistenteError: O perfil não existe.
+            NivelAcessoNaoEncontradoError: O `tipo` do perfil é nulo ou o
+                login não tem o perfil no ano letivo.
+            httpx.HTTPError: O Institucional falhou ao buscar a DRE das UEs.
+        """
+        ano = self._ano_letivo()
+        tipos = list(
+            Perfil.objects.filter(perfil_guid=perfil_guid).values_list(
+                "tipo", flat=True
+            )[:1]
+        )
+        if not tipos:
+            raise PerfilInexistenteError(perfil_guid)
+        tipo = tipos[0]
+        if tipo is None:
+            raise NivelAcessoNaoEncontradoError(MSG_PERFIL_SEM_NIVEL)
+        nivel = TipoPerfil(tipo)
+        dres: list[str] = []
+        ues: list[dict[str, str]] = []
+        escopo = None
+        if nivel != TipoPerfil.SME:
+            escopo = self._dres_e_ues_do_usuario(login, perfil_guid, ano)
+        if escopo is not None:
+            dres, ues = escopo
+        elif not UsuarioPerfil.objects.filter(
+            login=login, perfil_guid=perfil_guid, ano_letivo=ano
+        ).exists():
+            raise NivelAcessoNaoEncontradoError(
+                MSG_SEM_POSSE_NO_ANO.format(ano=ano)
+            )
+        return {
+            "tipo": nivel.value,
+            "tipo_perfil": nivel.name,
+            "dres": dres,
+            "ues": ues,
+        }
+
+    def _dres_e_ues_do_usuario(
+        self, login: str, perfil_guid: str, ano: int
+    ) -> tuple[list[str], list[dict[str, str]]] | None:
+        """Separa as DREs inteiras das UEs do tipo_resolucao COMPACTA.
+
+        Args:
+            login: Login do usuário.
+            perfil_guid: GUID do perfil.
+            ano: Ano letivo.
+
+        Returns:
+            As DREs inteiras e as UEs com a DRE, ordenadas e sem repetição;
+            `None` quando não há linha COMPACTA.
+
+        Raises:
+            httpx.HTTPError: O Institucional falhou.
+        """
+        linhas = list(
+            AbrangenciaResolvida.objects.filter(
+                login=login,
+                perfil_guid=perfil_guid,
+                ano_letivo=ano,
+                tipo_resolucao=TIPO_RESOLUCAO_COMPACTA,
+            ).values(
+                "usuario_abrangencia_id",
+                "dre_codigo",
+                "ue_codigo",
+                "turma_codigo",
+            )
+        )
+        if not linhas:
+            return None
+        dres: set[str] = set()
+        ues: set[str] = set()
+        turmas_sem_ue: set[tuple[int, str]] = set()
+        for linha in linhas:
+            if linha["ue_codigo"]:
+                ues.add(linha["ue_codigo"])
+            elif linha["turma_codigo"]:
+                turmas_sem_ue.add(
+                    (linha["usuario_abrangencia_id"], linha["turma_codigo"])
+                )
+            elif linha["dre_codigo"]:
+                dres.add(linha["dre_codigo"])
+        ues |= self._ues_do_detalhes(turmas_sem_ue)
+        dre_da_ue = self._rede_sme.dres_das_ues(sorted(ues)) if ues else {}
+        sem_dre = [ue for ue in ues if not dre_da_ue.get(ue)]
+        if sem_dre:
+            logger.warning(
+                "%d UE(s) do escopo sem DRE no MS-Institucional", len(sem_dre)
+            )
+        pares = sorted((dre_da_ue[ue], ue) for ue in ues if dre_da_ue.get(ue))
+        return sorted(dres), [
+            {"dre_codigo": dre, "ue_codigo": ue} for dre, ue in pares
+        ]
+
+    def _ues_do_detalhes(self, turmas: set[tuple[int, str]]) -> set[str]:
+        """Lê a UE de cada turma do escopo pelo par no DETALHES.
+
+        Args:
+            turmas: Pares `(usuario_abrangencia_id, turma_codigo)` da
+                COMPACTA cuja linha veio sem UE.
+
+        Returns:
+            As UEs achadas; a turma sem par entra no log, sem o login.
+        """
+        if not turmas:
+            return set()
+        pares = {
+            (id_, turma): ue
+            for id_, turma, ue in AbrangenciaResolvida.objects.filter(
+                usuario_abrangencia_id__in={id_ for id_, _ in turmas},
+                tipo_resolucao=TIPO_RESOLUCAO_DETALHES,
+                turma_codigo__isnull=False,
+            ).values_list(
+                "usuario_abrangencia_id", "turma_codigo", "ue_codigo"
+            )
+            if ue
+        }
+        sem_par = [turma for turma in turmas if turma not in pares]
+        if sem_par:
+            logger.warning(
+                "%d turma(s) do escopo sem UE no DETALHES", len(sem_par)
+            )
+        return {pares[turma] for turma in turmas if turma in pares}
 
     def _ano_letivo(self) -> int:
         """Resolve o ano letivo default do ambiente.

@@ -236,6 +236,24 @@ class RedeSme:
             for codigo, escola in self._escolas(pedidas).items()
         }
 
+    def dres_das_ues(self, codigos: Iterable[str]) -> dict[str, str]:
+        """Busca a DRE de cada UE no MS-Institucional, sem montar a rede.
+
+        Args:
+            codigos: Códigos EOL das UEs.
+
+        Returns:
+            O código da DRE por UE; a UE que o Institucional não devolve
+            fica de fora.
+
+        Raises:
+            httpx.HTTPError: O Institucional falhou ou está fora do ar.
+        """
+        return {
+            codigo: _texto(escola.get("codigoDRE"))
+            for codigo, escola in self._escolas(codigos).items()
+        }
+
     def unidades_da_dre(self, dre: str) -> frozenset[str]:
         """Lista as unidades da DRE no Institucional, sem montar a rede.
 

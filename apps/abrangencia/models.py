@@ -2,6 +2,7 @@
 
 from django.db import models
 
+from apps.abrangencia.constants import TipoPerfil
 from apps.core.models import ModeloBase
 
 
@@ -16,6 +17,9 @@ class Perfil(ModeloBase):
     eh_perfil_misto = models.BooleanField(default=False)
     atualizado_em = models.DateTimeField(null=True, blank=True)
     eh_grupo_manual = models.BooleanField(default=False)
+    tipo = models.SmallIntegerField(
+        null=True, blank=True, choices=[(t.value, t.name) for t in TipoPerfil]
+    )
 
     class Meta(ModeloBase.Meta):
         db_table = "perfil"
@@ -47,7 +51,8 @@ class PerfilVinculoFuncional(ModeloBase):
 class AbrangenciaResolvida(ModeloBase):
     """Uma linha de escopo ja filtrada pelo perfil."""
 
-    usuario_abrangencia_id = models.BigIntegerField(primary_key=True)
+    pk = models.CompositePrimaryKey("usuario_abrangencia_id", "tipo_resolucao")
+    usuario_abrangencia_id = models.BigIntegerField()
     login = models.TextField()
     perfil_guid = models.UUIDField()
     ano_letivo = models.IntegerField()
@@ -89,6 +94,23 @@ class UsuarioPorPerfil(ModeloBase):
 
     def __str__(self) -> str:
         return f"{self.usuario_rf} - {self.perfil_guid} - {self.ue_codigo}"
+
+
+class UsuarioPerfil(ModeloBase):
+    """Posse de um perfil por um login em um ano letivo."""
+
+    usuario_perfil_id = models.BigAutoField(primary_key=True)
+    login = models.TextField()
+    perfil_guid = models.UUIDField()
+    ano_letivo = models.IntegerField()
+
+    class Meta(ModeloBase.Meta):
+        db_table = "usuario_perfil"
+        verbose_name = "posse de perfil"
+        verbose_name_plural = "posses de perfil"
+
+    def __str__(self) -> str:
+        return f"{self.login} - {self.perfil_guid} - {self.ano_letivo}"
 
 
 class VinculoFuncional(ModeloBase):
