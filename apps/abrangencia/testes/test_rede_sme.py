@@ -293,6 +293,40 @@ class TestUesDaRede(_BaseRede):
         )
         self.assertEqual(self.rede_sme.unidades_da_dre("900900"), frozenset())
 
+    def test_dre_de_cada_ue_em_um_lote_e_sem_montar_a_rede(self) -> None:
+        """Garante um `POST /escolas/` por lote e a UE ausente fora.
+
+        A UE que o MS-Institucional não devolve não retorna DRE.
+        """
+        dres = self.rede_sme.dres_das_ues(
+            [_UE_VIGENTE, _UE_OUTRA_DRE, "900999"]
+        )
+
+        self.assertEqual(
+            dres, {_UE_VIGENTE: _DRE_A, _UE_OUTRA_DRE: _DRE_B}
+        )
+        self.institucional.escolas.assert_called_once_with(
+            [_UE_VIGENTE, _UE_OUTRA_DRE, "900999"]
+        )
+        self.institucional.codigos_dres.assert_not_called()
+        self.pedagogico.estrutura_vigente_por_dre.assert_not_called()
+
+    def test_dre_da_ue_usa_o_cache_por_codigo(self) -> None:
+        """Garante que a UE já buscada chame novamente MS-Institucional."""
+        self.rede_sme.dres_das_ues([_UE_VIGENTE])
+
+        dres = self.nova_rede_sme().dres_das_ues([_UE_VIGENTE])
+
+        self.assertEqual(dres, {_UE_VIGENTE: _DRE_A})
+        self.institucional.escolas.assert_called_once()
+
+    def test_dre_da_ue_com_institucional_fora_do_ar_sobe(self) -> None:
+        """Garante que a falha do MS não vira retorno vazio."""
+        self.institucional.escolas.side_effect = httpx.ConnectError("fora")
+
+        with self.assertRaises(httpx.ConnectError):
+            self.rede_sme.dres_das_ues([_UE_VIGENTE])
+
     def test_unidades_da_dre_nao_montam_a_rede(self) -> None:
         """Garante uma chamada so, a da DRE pedida."""
         self.rede_sme.unidades_da_dre(_DRE_A)

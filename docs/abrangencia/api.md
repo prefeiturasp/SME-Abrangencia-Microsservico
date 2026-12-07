@@ -69,12 +69,19 @@ São aceitos os mesmos content-types JSON da API legada:
 | Método | Endpoint | Descrição |
 |---------|----------|-----------|
 | GET | `/api/abrangencia/usuarios/{login}/dre-vigente` | Retorna o código da DRE vigente do servidor. |
+| GET | `/api/abrangencia/usuarios/{login}/perfil/{perfil_guid}/nivel-acesso-vigente` | Retorna o nível (SME, DRE ou UE) do login no perfil, com as DREs inteiras e as UEs. |
 | GET | `/api/abrangencia/usuarios/{codigo_rf}/dados-funcionais-autenticacao-externa` | Retorna cargos, cargos sobrepostos, unidades de lotação e unidade de exercício do servidor. |
 
 `dados-funcionais-autenticacao-externa` devolve os campos `cargos`,
 `cargosSobrePosto`, `unidadesLotacao` e `unidadeExercicio` vigentes do servidor.
 RF sem vínculo responde 200 com os quatro `null`, como o legado.
 
+As rotas `usuarios/` aparecem no OpenAPI sob a tag `AbrangenciaUsuario`.
+
+`nivel-acesso-vigente` retorna `tipo` (1 SME, 2 DRE, 3 UE), `tipo_perfil` (`"SME"`, `"DRE"`, `"UE"`), `dres` e `ues`. SME devolve as duas listas vazias, que significa acesso a rede
+inteira. A posse do perfil no ano vem da linha COMPACTA nos tipos 2 e 3; sem
+linha, `usuario_perfil` decide entre as listas vazias e 404. No tipo 1 só
+`usuario_perfil` vale. Responde 404 com a mensagem do motivo.
 
 ### Usuários por perfil
 

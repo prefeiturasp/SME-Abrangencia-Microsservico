@@ -1,6 +1,5 @@
 """Testes dos modelos de leitura do domínio Abrangência."""
 
-from django.apps import apps
 from django.test import TestCase
 
 from apps.abrangencia.models import (

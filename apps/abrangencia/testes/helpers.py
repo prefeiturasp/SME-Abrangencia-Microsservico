@@ -146,6 +146,12 @@ class RedeSmeFalsa:
         """Devolve as UEs pedidas que estão na rede."""
         return {c: self._ues[c] for c in codigos if c in self._ues}
 
+    def dres_das_ues(self, codigos: Iterable[str]) -> dict[str, str]:
+        """Devolve a DRE das UEs informadas."""
+        return {
+            c: self._unidades[c] for c in codigos if c in self._unidades
+        }
+
     def unidades_da_dre(self, dre: str) -> frozenset[str]:
         """Lista as unidades ligadas à DRE."""
         return frozenset(c for c, pai in self._unidades.items() if pai == dre)

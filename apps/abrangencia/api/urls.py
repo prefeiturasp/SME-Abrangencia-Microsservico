@@ -14,6 +14,7 @@ from apps.abrangencia.api.views import (
     DreVigenteView,
     EstruturaVigentePorDreView,
     EstruturaVigenteView,
+    NivelAcessoVigenteView,
     PerfilView,
     PerfisUsuariosView,
 )
@@ -65,6 +66,11 @@ urlpatterns = [
         "usuarios/<str:login>/dre-vigente",
         DreVigenteView.as_view(),
         name="dre-vigente",
+    ),
+    path(
+        "usuarios/<str:login>/perfil/<str:perfil_guid>/nivel-acesso-vigente",
+        NivelAcessoVigenteView.as_view(),
+        name="nivel-acesso-vigente",
     ),
     path(
         "usuarios/<str:codigo_rf>/dados-funcionais-autenticacao-externa",

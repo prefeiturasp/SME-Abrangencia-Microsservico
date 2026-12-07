@@ -203,6 +203,22 @@ class DadosFuncionaisSerializer(serializers.Serializer):
     )
 
 
+class UeNivelAcessoSerializer(serializers.Serializer):
+    """Representa uma UE com a sua DRE."""
+
+    dre_codigo = serializers.CharField()
+    ue_codigo = serializers.CharField()
+
+
+class NivelAcessoVigenteSerializer(serializers.Serializer):
+    """Representa o nível de acesso de um login em um perfil."""
+
+    tipo = serializers.IntegerField()
+    tipo_perfil = serializers.CharField()
+    dres = serializers.ListField(child=serializers.CharField())
+    ues = UeNivelAcessoSerializer(many=True)
+
+
 class DreVigenteUsuarioSerializer(serializers.Serializer):
     """Representa a DRE vigente de um login."""
 

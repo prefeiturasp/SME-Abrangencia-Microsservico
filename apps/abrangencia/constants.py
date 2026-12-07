@@ -14,6 +14,14 @@ class TipoAbrangencia(IntEnum):
     SME = 6
 
 
+class TipoPerfil(IntEnum):
+    """Nivel de acesso do perfil, como o `tipo` de `perfil`."""
+
+    SME = 1
+    DRE = 2
+    UE = 3
+
+
 GUID_VAZIO = "00000000-0000-0000-0000-000000000000"
 
 STATUS_NEGOCIO = 601
@@ -25,6 +33,11 @@ MSG_LOGIN_PERFIL_OBRIGATORIOS = (
 MSG_ABRANGENCIA_NAO_ENCONTRADA = (
     "Abrangência não encontrada para o perfil informado."
 )
+MSG_PERFIL_NAO_ENCONTRADO = "Perfil não encontrado."
+MSG_PERFIL_SEM_NIVEL = (
+    "O perfil não tem nível de acesso definido (SME, DRE ou UE)."
+)
+MSG_SEM_POSSE_NO_ANO = "O login não possui este perfil no ano letivo {ano}."
 MSG_COMPORTAMENTO_INESPERADO = (
     "Houve um comportamento inesperado do sistema. Por favor, contate a SME."
 )

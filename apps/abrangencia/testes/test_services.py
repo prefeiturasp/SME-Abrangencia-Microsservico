@@ -2,16 +2,25 @@
 
 from unittest.mock import patch
 
+import httpx
 from django.test import TestCase, override_settings
 
-from apps.abrangencia.constants import TipoAbrangencia
+from apps.abrangencia.constants import (
+    MSG_PERFIL_SEM_NIVEL,
+    MSG_SEM_POSSE_NO_ANO,
+    TIPO_RESOLUCAO_DETALHES,
+    TipoAbrangencia,
+    TipoPerfil,
+)
 from apps.abrangencia.models import (
     AbrangenciaResolvida,
     Perfil,
+    UsuarioPerfil,
     UsuarioPorPerfil,
 )
 from apps.abrangencia.services import (
     AbrangenciaService,
+    NivelAcessoNaoEncontradoError,
     PerfilInexistenteError,
 )
 from apps.abrangencia.testes.helpers import (
@@ -1091,3 +1100,226 @@ class TestDadosFuncionais(TestCase):
                 dados = self.service.dados_funcionais(login)
 
                 self.assertEqual(dados["unidadeExercicio"]["codigo"], esperado)
+
+
+@override_settings(ABRANGENCIA_ANO_LETIVO=_ANO)
+class TestNivelAcessoVigente(TestCase):
+    """Testes de `AbrangenciaService.nivel_acesso_vigente`."""
+
+    def setUp(self) -> None:
+        """Instancia o serviço com a rede falsa."""
+        self.rede = usar_rede_sme(self)
+        self.service = AbrangenciaService()
+
+    def perfil(self, tipo: int | None, posse: bool = True) -> None:
+        """Cria o perfil consultado, com a posse do login no ano."""
+        Perfil.objects.create(
+            perfil_guid=_PERFIL_GUID, grupo_codigo=10, tipo=tipo
+        )
+        if posse:
+            UsuarioPerfil.objects.create(
+                login=_LOGIN, perfil_guid=_PERFIL_GUID, ano_letivo=_ANO
+            )
+
+    def consultar(self) -> dict:
+        """Consulta o nível do login no perfil."""
+        return self.service.nivel_acesso_vigente(_LOGIN, _PERFIL_GUID)
+
+    def test_sme_responde_listas_vazias_sem_ler_o_escopo(self) -> None:
+        """Garante `dres` e `ues` vazios para a rede inteira."""
+        self.perfil(TipoPerfil.SME)
+        criar_escopo(dre_codigo="100001")
+
+        with self.assertNumQueries(2):
+            resposta = self.consultar()
+
+        self.assertEqual(
+            resposta,
+            {"tipo": 1, "tipo_perfil": "SME", "dres": [], "ues": []},
+        )
+
+    def test_dre_separa_dre_inteira_de_ue_avulsa(self) -> None:
+        """Garante a DRE inteira em `dres` e a UE só em `ues`."""
+        
+        self.perfil(TipoPerfil.DRE, posse=False)
+        self.rede.com_unidade("000302", "100002").com_unidade(
+            "000301", "100002"
+        ).com_unidade("000101", "100001")
+        criar_escopo(dre_codigo="100009")
+        criar_escopo(dre_codigo="100003")
+        criar_escopo(ue_codigo="000302")
+        criar_escopo(ue_codigo="000302", dre_codigo="100002")
+        criar_escopo(ue_codigo="000301")
+        criar_escopo(ue_codigo="000101")
+        criar_escopo()
+
+        with self.assertNumQueries(2):
+            resposta = self.consultar()
+
+        self.assertEqual(
+            resposta,
+            {
+                "tipo": 2,
+                "tipo_perfil": "DRE",
+                "dres": ["100003", "100009"],
+                "ues": [
+                    {"dre_codigo": "100001", "ue_codigo": "000101"},
+                    {"dre_codigo": "100002", "ue_codigo": "000301"},
+                    {"dre_codigo": "100002", "ue_codigo": "000302"},
+                ],
+            },
+        )
+
+    def test_ue_e_professor_tem_a_ue_pelo_par_do_detalhes(self) -> None:
+        """Garante a UE da turma lida do DETALHES e pela turma."""
+        
+        self.perfil(TipoPerfil.UE)
+        self.rede.com_unidade("000401", "100004").com_unidade(
+            "000402", "100004"
+        )
+        criar_escopo(usuario_abrangencia_id=1, ue_codigo="000401")
+        criar_escopo(usuario_abrangencia_id=2, turma_codigo="9000001")
+        criar_escopo(
+            usuario_abrangencia_id=2,
+            tipo_resolucao=TIPO_RESOLUCAO_DETALHES,
+            turma_codigo="9000001",
+            ue_codigo="000402",
+        )
+        criar_escopo(
+            usuario_abrangencia_id=3,
+            tipo_resolucao=TIPO_RESOLUCAO_DETALHES,
+            turma_codigo="9000001",
+            ue_codigo="000499",
+        )
+
+        resposta = self.consultar()
+
+        self.assertEqual(
+            resposta,
+            {
+                "tipo": 3,
+                "tipo_perfil": "UE",
+                "dres": [],
+                "ues": [
+                    {"dre_codigo": "100004", "ue_codigo": "000401"},
+                    {"dre_codigo": "100004", "ue_codigo": "000402"},
+                ],
+            },
+        )
+
+    def test_sem_nivel_levanta_o_erro_do_motivo(self) -> None:
+        """Garante um erro com a mensagem do motivo."""
+        Perfil.objects.create(
+            perfil_guid=_PERFIL_GUID, grupo_codigo=10, tipo=TipoPerfil.DRE
+        )
+        sem_posse = MSG_SEM_POSSE_NO_ANO.format(ano=_ANO)
+        with self.subTest("sem posse no ano"), self.assertRaisesMessage(
+            NivelAcessoNaoEncontradoError, sem_posse
+        ):
+            self.consultar()
+
+        UsuarioPerfil.objects.create(
+            login=_LOGIN, perfil_guid=_PERFIL_GUID, ano_letivo=_ANO - 1
+        )
+        with self.subTest("posse de outro ano"), self.assertRaisesMessage(
+            NivelAcessoNaoEncontradoError, sem_posse
+        ):
+            self.consultar()
+
+        with self.subTest("perfil inexistente"), self.assertRaises(
+            PerfilInexistenteError
+        ):
+            self.service.nivel_acesso_vigente(
+                _LOGIN, "00000000-0000-0000-0000-000000000001"
+            )
+
+        UsuarioPerfil.objects.create(
+            login=_LOGIN, perfil_guid=_PERFIL_GUID, ano_letivo=_ANO
+        )
+        Perfil.objects.update(tipo=None)
+        with self.subTest("tipo nulo"), self.assertRaisesMessage(
+            NivelAcessoNaoEncontradoError, MSG_PERFIL_SEM_NIVEL
+        ):
+            self.consultar()
+
+    def test_tipo_valido_com_escopo_vazio(self) -> None:
+        """Garante 200 com listas vazias, sem chamar a rede."""
+        self.perfil(TipoPerfil.UE)
+
+        with patch.object(self.rede, "dres_das_ues") as dres_das_ues:
+            resposta = self.consultar()
+
+        self.assertEqual(
+            resposta,
+            {"tipo": 3, "tipo_perfil": "UE", "dres": [], "ues": []},
+        )
+        dres_das_ues.assert_not_called()
+
+    def test_sem_linha_e_sem_posse_levanta_o_erro(self) -> None:
+        """Garante o erro sem linha COMPACTA e sem `usuario_perfil`."""
+        self.perfil(TipoPerfil.SME, posse=False)
+        criar_escopo(ue_codigo="000801")
+        with self.subTest("SME com escopo carregado"), self.assertRaises(
+            NivelAcessoNaoEncontradoError
+        ):
+            self.consultar()
+
+        AbrangenciaResolvida.objects.all().delete()
+        for tipo in (TipoPerfil.DRE, TipoPerfil.UE):
+            with self.subTest(tipo=tipo.name):
+                Perfil.objects.update(tipo=tipo)
+
+                with self.assertRaises(NivelAcessoNaoEncontradoError):
+                    self.consultar()
+
+    def test_dre_so_com_linhas_de_ue_deixa_dres_vazio(self) -> None:
+        """Garante `dres` vazio e a UE em `ues` quando só há linha de UE."""
+        self.perfil(TipoPerfil.DRE)
+        self.rede.com_unidade("000701", "100007")
+        criar_escopo(ue_codigo="000701")
+
+        self.assertEqual(
+            self.consultar(),
+            {
+                "tipo": 2,
+                "tipo_perfil": "DRE",
+                "dres": [],
+                "ues": [{"dre_codigo": "100007", "ue_codigo": "000701"}],
+            },
+        )
+
+    def test_turma_sem_par_e_ue_fora_do_institucional_ficam_fora(
+        self,
+    ) -> None:
+        """Garante que a linha sem UE ou sem DRE sai e entra no log."""
+        self.perfil(TipoPerfil.UE)
+        self.rede.com_unidade("000501", "100005")
+        criar_escopo(usuario_abrangencia_id=1, ue_codigo="000501")
+        criar_escopo(usuario_abrangencia_id=2, ue_codigo="000599")
+        criar_escopo(usuario_abrangencia_id=3, turma_codigo="9000002")
+
+        with self.assertLogs("apps.abrangencia.services", "WARNING") as log:
+            resposta = self.consultar()
+
+        assert resposta is not None
+        self.assertEqual(
+            resposta["ues"],
+            [{"dre_codigo": "100005", "ue_codigo": "000501"}],
+        )
+        self.assertEqual(len(log.records), 2)
+        self.assertNotIn(_LOGIN, "".join(log.output))
+
+    def test_falha_da_rede_sobe(self) -> None:
+        """Garante que a falha do Institucional não vira lista vazia."""
+        self.perfil(TipoPerfil.UE)
+        criar_escopo(ue_codigo="000601")
+
+        with (
+            patch.object(
+                self.rede,
+                "dres_das_ues",
+                side_effect=httpx.ConnectError("fora"),
+            ),
+            self.assertRaises(httpx.ConnectError),
+        ):
+            self.consultar()
