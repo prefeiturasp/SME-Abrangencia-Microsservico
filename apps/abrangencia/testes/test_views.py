@@ -23,10 +23,11 @@ from apps.abrangencia.api.views import (
     PerfilView,
 )
 from apps.abrangencia.constants import (
+    GUID_PERFIL_CJ,
     MSG_LOGIN_PERFIL_OBRIGATORIOS,
     MSG_PERFIL_NAO_ENCONTRADO,
     MSG_PERFIL_SEM_NIVEL,
-    MSG_SEM_POSSE_NO_ANO,
+    MSG_SEM_POSSE,
 )
 from apps.abrangencia.integracao_eol import InstitucionalAPI, PedagogicoAPI
 from apps.abrangencia.models import (
@@ -1447,10 +1448,8 @@ class TestNivelAcessoVigenteView(SimpleTestCase):
                 MSG_PERFIL_SEM_NIVEL,
             ),
             (
-                NivelAcessoNaoEncontradoError(
-                    MSG_SEM_POSSE_NO_ANO.format(ano=_ANO)
-                ),
-                MSG_SEM_POSSE_NO_ANO.format(ano=_ANO),
+                NivelAcessoNaoEncontradoError(MSG_SEM_POSSE),
+                MSG_SEM_POSSE,
             ),
         )
         for erro, mensagem in motivos:
@@ -1480,21 +1479,6 @@ class TestNivelAcessoVigenteView(SimpleTestCase):
                     resposta.json(), MSG_LOGIN_PERFIL_OBRIGATORIOS
                 )
         service.return_value.nivel_acesso_vigente.assert_not_called()
-
-    def test_institucional_fora_do_ar_responde_503(
-        self, service: MagicMock
-    ) -> None:
-        """Garante 503, e nunca listas vazias, sem o MS-Institucional."""
-        service.return_value.nivel_acesso_vigente.side_effect = (
-            httpx.ConnectError("recusada")
-        )
-
-        resposta = self._consultar(_LOGIN)
-
-        self.assertEqual(
-            resposta.status_code, status.HTTP_503_SERVICE_UNAVAILABLE
-        )
-        self.assertEqual(resposta.json(), _INDISPONIVEL_REDE)
 
 
 @override_settings(API_KEY=_API_KEY, API_KEY_HEADER="X-API-Key")

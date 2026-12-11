@@ -181,3 +181,70 @@ class ParametroSistema(ModeloBase):
 
     def __str__(self) -> str:
         return f"{self.sistema_id} - {self.nome} - {self.ano_letivo}"
+
+
+class UsuarioAbrangenciaSistema(ModeloBase):
+    """Vinculo de um login e perfil com DRE, UE ou turma, por historico."""
+
+    pk = models.CompositePrimaryKey(
+        "login", "perfil_guid", "historico", "atualizado_em"
+    )
+    login = models.CharField(max_length=50)
+    perfil_guid = models.UUIDField()
+    ano_letivo = models.IntegerField(null=True, blank=True)
+    historico = models.BooleanField()
+    atribuicao_cj_ativa = models.BooleanField(null=True, blank=True)
+    dre_codigo = models.CharField(max_length=15, null=True, blank=True)
+    ue_codigo = models.CharField(max_length=15, null=True, blank=True)
+    turma_codigo = models.CharField(max_length=15, null=True, blank=True)
+    dre_id = models.BigIntegerField(null=True, blank=True)
+    ue_id = models.BigIntegerField(null=True, blank=True)
+    turma_id = models.BigIntegerField(null=True, blank=True)
+    encerrado_em = models.DateField(null=True, blank=True)
+    atualizado_em = models.DateTimeField()
+
+    class Meta(ModeloBase.Meta):
+        db_table = "usuario_abrangencia_sistema"
+        verbose_name = "vinculo do usuario no sistema"
+        verbose_name_plural = "vinculos dos usuarios no sistema"
+
+    def __str__(self) -> str:
+        return f"{self.login} - {self.perfil_guid} - {self.historico}"
+
+
+class AbrangenciaTurma(ModeloBase):
+    """Vinculo de DRE, UE e turma. """
+
+    dre_id = models.BigIntegerField()
+    dre_codigo = models.CharField(max_length=15, null=True, blank=True)
+    ue_id = models.BigIntegerField(null=True, blank=True)
+    ue_codigo = models.CharField(max_length=15, null=True, blank=True)
+    turma_id = models.BigIntegerField(primary_key=True)
+    turma_codigo = models.CharField(max_length=15, null=True, blank=True)
+    ano_letivo = models.IntegerField(null=True, blank=True)
+    ano = models.CharField(max_length=1, null=True, blank=True)
+    nome = models.TextField(null=True, blank=True)
+    nome_filtro = models.TextField(null=True, blank=True)
+    modalidade_codigo = models.IntegerField(null=True, blank=True)
+    modalidade_nome = models.TextField(null=True, blank=True)
+    semestre = models.IntegerField(null=True, blank=True)
+    tipo_turma = models.IntegerField(null=True, blank=True)
+    tipo_turno = models.SmallIntegerField(null=True, blank=True)
+    qt_duracao_aula = models.SmallIntegerField(null=True, blank=True)
+    ensino_especial = models.BooleanField(null=True, blank=True)
+    historica = models.BooleanField(null=True, blank=True)
+    dt_fim_eol = models.DateField(null=True, blank=True)
+    ue_nome = models.TextField(null=True, blank=True)
+    tipo_escola = models.SmallIntegerField(null=True, blank=True)
+    tipo_escola_sigla = models.TextField(null=True, blank=True)
+    dre_abreviacao = models.TextField(null=True, blank=True)
+    dre_nome = models.TextField(null=True, blank=True)
+    vinculos_encerrados = models.BooleanField(default=False)
+
+    class Meta(ModeloBase.Meta):
+        db_table = "abrangencia_turma"
+        verbose_name = "turma do catalogo"
+        verbose_name_plural = "turmas do catalogo"
+
+    def __str__(self) -> str:
+        return f"{self.dre_id} - {self.ue_id} - {self.turma_id}"

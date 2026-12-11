@@ -8,6 +8,7 @@ from rest_framework.response import Response
 
 __all__ = [
     "lista",
+    "resposta_com_status",
     "resposta_detalhe",
     "resposta_erro_status_livre",
     "resposta_externa",
@@ -63,11 +64,16 @@ def resposta_detalhe(detalhe: str, status_code: int = 400) -> Response:
     return Response({"detail": detalhe}, status=status_code)
 
 
-def resposta_mensagem(mensagem: str, status_code: int = 400) -> Response:
-    """Retorna a mensagem como string JSON."""
-    resposta = Response(mensagem, status=400)
+def resposta_com_status(corpo: Any, status_code: int) -> Response:
+    """Monta uma resposta com status."""
+    resposta = Response(corpo, status=400)
     resposta.status_code = status_code
     return resposta
+
+
+def resposta_mensagem(mensagem: str, status_code: int = 400) -> Response:
+    """Retorna a mensagem como string JSON."""
+    return resposta_com_status(mensagem, status_code)
 
 
 def resposta_erro_status_livre(exc: httpx.HTTPStatusError) -> Response:
@@ -84,6 +90,4 @@ def resposta_erro_status_livre(exc: httpx.HTTPStatusError) -> Response:
     except ValueError:
         detalhe = exc.response.text.strip() or exc.response.reason_phrase
         corpo = {"detail": detalhe}
-    resposta = Response(corpo, status=400)
-    resposta.status_code = exc.response.status_code
-    return resposta
+    return resposta_com_status(corpo, exc.response.status_code)
