@@ -3,6 +3,7 @@
 import logging
 import re
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -20,14 +21,26 @@ from apps.abrangencia.cache_repository import (
     PerfilCacheRepository,
 )
 from apps.abrangencia.constants import (
+    DESCRICAO_MODALIDADE,
+    FILTRO_TEXTO_MINIMO,
     GUID_VAZIO,
     MSG_ABRANGENCIA_NAO_ENCONTRADA,
+    MSG_ANO_LETIVO_MODALIDADES,
     MSG_CODIGO_DRE_OBRIGATORIO,
     MSG_COMPORTAMENTO_INESPERADO,
+    MSG_ERRO_INTERNO_NOVO_SGP,
     MSG_LOGIN_PERFIL_OBRIGATORIOS,
+    MSG_PARAMETRO_INVALIDO,
+    MSG_PERFIL_NAO_ENCONTRADO,
     MSG_PERFIL_OBRIGATORIO,
     MSG_TURMA_OBRIGATORIA,
+    SIGLA_MODALIDADE,
     STATUS_NEGOCIO,
+    TAG_FILTROS_SGP,
+)
+from apps.abrangencia.filtro_sgp import (
+    CodigoForaDoEnumError,
+    FiltroSgpService,
 )
 from apps.abrangencia.integracao_eol import InstitucionalAPI, PedagogicoAPI
 from apps.abrangencia.rede_sme import (
@@ -40,17 +53,33 @@ from apps.abrangencia.serializers import (
     CicloEnsinoSerializer,
     DadosFuncionaisSerializer,
     DetalheErroSerializer,
+    DreFiltroSerializer,
     DreNomeAbreviacaoSerializer,
     DreVigenteUsuarioSerializer,
+    ErroNovoSgpSerializer,
     EstruturaVigenteSerializer,
     GrupoCargosSerializer,
+    ModalidadeFiltroSerializer,
+    NivelAcessoVigenteSerializer,
+    UeFiltroSerializer,
     UsuarioPerfilsAbrangenciaSerializer,
 )
 from apps.abrangencia.services import (
     AbrangenciaService,
+    NivelAcessoNaoEncontradoError,
     PerfilInexistenteError,
 )
+from apps.core.api.parametros import (
+    ParametroInvalidoError,
+    ler_booleano,
+    ler_inteiro,
+    ler_lista,
+    ler_texto,
+    parametro_booleano,
+    parametro_inteiro,
+)
 from apps.core.api.responses import (
+    resposta_com_status,
     resposta_externa,
     resposta_indisponivel,
     resposta_mensagem,
@@ -61,12 +90,24 @@ from apps.core.api.views import APIExternaView
 logger = logging.getLogger(__name__)
 
 _TAG = ["Abrangencia"]
+_TAG_USUARIO = ["AbrangenciaUsuario"]
+_TAG_FILTRO = [TAG_FILTROS_SGP]
 
 _PARAM_PERFIL = OpenApiParameter(
     "id_perfil", str, OpenApiParameter.PATH, description="GUID do perfil."
 )
 _PARAM_LOGIN = OpenApiParameter(
     "login", str, OpenApiParameter.PATH, description="RF do usuário."
+)
+_PARAM_LOGIN_RF_OU_CPF = OpenApiParameter(
+    "login",
+    str,
+    OpenApiParameter.PATH,
+    description="Login do usuário (RF ou CPF).",
+)
+
+_PARAM_PERFIL_GUID = OpenApiParameter(
+    "perfil_guid", str, OpenApiParameter.PATH, description="GUID do perfil."
 )
 
 _RESPOSTAS_COMPACTA = {
@@ -126,7 +167,7 @@ class DreVigenteView(APIView):
     """DRE da lotação ativa do RF do servidor."""
 
     @extend_schema(
-        tags=_TAG,
+        tags=_TAG_USUARIO,
         parameters=[_PARAM_LOGIN],
         responses={
             200: DreVigenteUsuarioSerializer,
@@ -162,11 +203,48 @@ class _RedeSmeView(APIExternaView):
         return super().handle_exception(exc)
 
 
+class NivelAcessoVigenteView(APIView):
+    """Nível de acesso (SME, DRE ou UE) do login no perfil."""
+
+    @extend_schema(
+        tags=_TAG_USUARIO,
+        parameters=[_PARAM_LOGIN_RF_OU_CPF, _PARAM_PERFIL_GUID],
+        responses={
+            200: NivelAcessoVigenteSerializer,
+            400: OpenApiTypes.STR,
+            401: DetalheErroSerializer,
+            404: OpenApiTypes.STR,
+        },
+        description=(
+            "Nível de acesso do login no perfil, com DREs e UEs. "
+            "No nível SME as listas vêm vazias: acesso à rede inteira."
+        ),
+        operation_id="abrangencia_nivel_acesso_vigente",
+    )
+    def get(
+        self, _request: Request, login: str, perfil_guid: str
+    ) -> Response:
+        """Retorna o nível e o escopo do usuário no perfil."""
+        if not login.strip() or _perfil_invalido(perfil_guid):
+            return resposta_mensagem(MSG_LOGIN_PERFIL_OBRIGATORIOS)
+        try:
+            dados = AbrangenciaService().nivel_acesso_vigente(
+                login, perfil_guid
+            )
+        except PerfilInexistenteError:
+            return resposta_mensagem(
+                MSG_PERFIL_NAO_ENCONTRADO, status.HTTP_404_NOT_FOUND
+            )
+        except NivelAcessoNaoEncontradoError as exc:
+            return resposta_mensagem(str(exc), status.HTTP_404_NOT_FOUND)
+        return Response(dados)
+
+
 class DadosFuncionaisView(APIView):
     """Cargos e unidades do RF."""
 
     @extend_schema(
-        tags=_TAG,
+        tags=_TAG_USUARIO,
         parameters=[
             OpenApiParameter(
                 "codigo_rf",
@@ -187,7 +265,7 @@ class DadosFuncionaisView(APIView):
 
 
 class _CompactaBaseView(_RedeSmeView):
-    """Base dos quatro endpoints de escopo compacto."""
+    """Consulta o escopo compacto de um usuário em um perfil."""
 
     expandir_dres = False
     expandir_ues = False
@@ -197,7 +275,7 @@ class _CompactaBaseView(_RedeSmeView):
     mensagem_perfil_inexistente: str = MSG_COMPORTAMENTO_INESPERADO
 
     def get(self, _request: Request, login: str, id_perfil: str) -> Response:
-        """Retorna as DREs, UEs e turmas a partir do login e perfil sem cache."""
+        """Retorna o escopo compacto do usuário no perfil."""
         if not login.strip() or _perfil_invalido(id_perfil):
             return resposta_mensagem(MSG_LOGIN_PERFIL_OBRIGATORIOS)
         try:
@@ -338,7 +416,7 @@ def _repasse_com_cache(
 
 
 class CodigosDresView(APIExternaView):
-    """Lista os códigos da DREs."""
+    """Lista os códigos das DREs."""
 
     dominio = InstitucionalAPI.nome
 
@@ -351,7 +429,7 @@ class CodigosDresView(APIExternaView):
         operation_id="abrangencia_codigos_dres",
     )
     def get(self, _request: Request) -> HttpResponse:
-        """Retorna os códigos das DREs, do cache do Institucional."""
+        """Retorna os códigos das DREs."""
         resposta = InstitucionalAPI().codigos_dres()
         if sem_conteudo(resposta):
             return HttpResponse(status=status.HTTP_204_NO_CONTENT)
@@ -372,7 +450,7 @@ class DresNomeAbreviacaoView(APIExternaView):
         operation_id="abrangencia_nome_abreviacao_dres",
     )
     def get(self, _request: Request) -> HttpResponse:
-        """Retorna nome e abreviação das DREs, guardados por 24 horas."""
+        """Retorna o nome e a abreviação das DREs."""
         return _repasse_com_cache(
             IntegracaoEolCacheRepository.CHAVE_NOME_ABREVIACAO_DRES,
             InstitucionalAPI().dres_nome_abreviacao,
@@ -393,7 +471,7 @@ def _codigos_turma(corpo: Any) -> list[int]:
 
 
 def _resposta_estrutura(dados: dict[str, Any]) -> Response:
-    """Monta a resposta HTTP com os dados ou status 204 se estiver vazio."""
+    """Monta a resposta da consulta de estrutura."""
     if not dados["dres"]:
         return Response(status=status.HTTP_204_NO_CONTENT)
     return Response(dados)
@@ -467,3 +545,366 @@ class CicloEnsinoView(APIExternaView):
         if sem_conteudo(resposta):
             return HttpResponse(b"[]", content_type="application/json")
         return resposta_externa(resposta)
+
+
+class _EntradaInvalidaError(Exception):
+    """Parâmetro inválido na consulta de abrangência."""
+
+
+_ler_filtro = partial(ler_texto, tamanho_minimo=FILTRO_TEXTO_MINIMO)
+
+
+_PARAM_CONSIDERA_HISTORICO = OpenApiParameter(
+    "considera_historico",
+    bool,
+    OpenApiParameter.PATH,
+    description="`true` ou `false`.",
+)
+_PARAM_PERFIL_FILTRO = OpenApiParameter(
+    "perfil", str, OpenApiParameter.PATH, description="GUID do perfil."
+)
+_PARAM_DRE_CODIGO = OpenApiParameter(
+    "dre_codigo", str, OpenApiParameter.PATH, description="Código da DRE."
+)
+
+
+def _modalidade_na_lista(codigo: int, descricao: str) -> str:
+    """Formata o nome da modalidade para a lista de opções."""
+    sigla = SIGLA_MODALIDADE.get(codigo)
+    return f"- `{codigo}` - {descricao}" + (f" ({sigla})" if sigla else "")
+
+
+_QUERY_MODALIDADE = OpenApiParameter(
+    "modalidade",
+    {"type": "integer", "enum": sorted(DESCRICAO_MODALIDADE)},
+    OpenApiParameter.QUERY,
+    required=False,
+    description=(
+        "Código da modalidade de ensino. Sem valor, traz todas.\n\n"
+        + "\n".join(
+            _modalidade_na_lista(c, d)
+            for c, d in DESCRICAO_MODALIDADE.items()
+        )
+    ),
+)
+
+
+
+
+
+_QUERY_FILTRO = OpenApiParameter(
+    "filtro",
+    str,
+    OpenApiParameter.QUERY,
+    required=False,
+    description="Busca por código ou nome; menos de 3 caracteres é ignorado.",
+)
+_QUERY_ANOS_TURMA = OpenApiParameter(
+    "anosTurma",
+    OpenApiTypes.STR,
+    OpenApiParameter.QUERY,
+    required=False,
+    many=True,
+    explode=True,
+    description="Ano da turma; repetir a chave para mais de um.",
+)
+
+_RESPOSTAS_FILTRO = {
+    400: OpenApiTypes.STR,
+    401: DetalheErroSerializer,
+    500: ErroNovoSgpSerializer,
+}
+
+
+
+def _erro_novo_sgp(mensagem: str, status_code: int) -> Response:
+    """Monta a resposta de erro no formato do NovoSGP."""
+    return resposta_com_status(
+        {"mensagens": [mensagem], "existemErros": True}, status_code
+    )
+
+
+class _FiltroSgpView(APIView):
+    """Atende às consultas dos filtros de abrangência do NovoSGP."""
+
+    campos: tuple[tuple[str, Callable[[str, list[str]], Any]], ...] = ()
+
+    def _regra_de_negocio(self, query: dict[str, Any]) -> str | None:
+        """Retorna a mensagem da regra de negócio violada."""
+        return None
+
+    def _responder(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+        consultar: Callable[[bool, str, dict[str, Any]], list[Any]],
+    ) -> Response:
+        try:
+            if not login.strip() or _perfil_invalido(perfil):
+                raise _EntradaInvalidaError(MSG_LOGIN_PERFIL_OBRIGATORIOS)
+            perfil_guid = str(UUID(perfil))
+            if perfil_guid == GUID_VAZIO:
+                raise _EntradaInvalidaError(MSG_LOGIN_PERFIL_OBRIGATORIOS)
+            if considera_historico.lower() not in ("true", "false"):
+                raise _EntradaInvalidaError(
+                    MSG_PARAMETRO_INVALIDO.format(nome="considera_historico")
+                )
+            query = {
+                nome: ler(nome, request.query_params.getlist(nome))
+                for nome, ler in self.campos
+            }
+        except ParametroInvalidoError as exc:
+            return resposta_mensagem(
+                MSG_PARAMETRO_INVALIDO.format(nome=exc.nome)
+            )
+        except _EntradaInvalidaError as exc:
+            return resposta_mensagem(str(exc))
+        mensagem = self._regra_de_negocio(query)
+        if mensagem:
+            return _erro_novo_sgp(mensagem, STATUS_NEGOCIO)
+        try:
+            dados = consultar(
+                considera_historico.lower() == "true", perfil_guid, query
+            )
+        except CodigoForaDoEnumError as exc:
+            logger.error("Código fora do enum do NovoSGP: %s", exc.codigo)
+            return _erro_novo_sgp(
+                MSG_ERRO_INTERNO_NOVO_SGP,
+                status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        if not dados:
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        return Response(dados)
+
+
+class FiltroAnosLetivosView(_FiltroSgpView):
+    """Consulta os anos letivos acessíveis ao perfil."""
+
+    campos = (("anoMinimo", ler_inteiro),)
+
+    @extend_schema(
+        tags=_TAG_FILTRO,
+        parameters=[
+            _PARAM_LOGIN,
+            _PARAM_PERFIL_FILTRO,
+            _PARAM_CONSIDERA_HISTORICO,
+            parametro_inteiro("anoMinimo"),
+        ],
+        responses={
+            200: {"type": "array", "items": {"type": "integer"}},
+            **_RESPOSTAS_FILTRO,
+        },
+        description=(
+            "Retorna os anos letivos disponíveis para o perfil, do mais "
+            "recente ao mais antigo. O `anoMinimo` limita a consulta "
+            "aos anos a partir do valor informado. O ano "
+            "corrente sempre é incluído."
+        ),
+        operation_id="abrangencia_filtro_anos_letivos",
+    )
+    def get(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+    ) -> Response:
+        """Retorna os anos letivos do alcance, do maior ao menor."""
+        return self._responder(
+            request,
+            login,
+            perfil,
+            considera_historico,
+            lambda historico, perfil_guid, q: FiltroSgpService().anos_letivos(
+                login, perfil_guid, historico, q["anoMinimo"]
+            ),
+        )
+
+
+class FiltroModalidadesView(_FiltroSgpView):
+    """Consulta as modalidades disponiveis no ano letivo."""
+
+    campos = (
+        ("anoLetivo", ler_inteiro),
+        ("consideraNovasModalidades", ler_booleano),
+    )
+
+    def _regra_de_negocio(self, query: dict[str, Any]) -> str | None:
+        """Recusa o `anoLetivo` ausente ou 0, como o NovoSGP."""
+        if query["anoLetivo"] == 0:
+            return MSG_ANO_LETIVO_MODALIDADES
+        return None
+
+    @extend_schema(
+        tags=_TAG_FILTRO,
+        parameters=[
+            _PARAM_LOGIN,
+            _PARAM_PERFIL_FILTRO,
+            _PARAM_CONSIDERA_HISTORICO,
+            parametro_inteiro("anoLetivo", required=True),
+            parametro_booleano("consideraNovasModalidades"),
+        ],
+        responses={
+            200: ModalidadeFiltroSerializer(many=True),
+            204: None,
+            **_RESPOSTAS_FILTRO,
+        },
+        description=(
+            "Retorna as modalidades disponíveis para o perfil no ano "
+            "letivo informado. `anoLetivo` é obrigatório e deve ser "
+            "diferente de `0`. Se estiver ausente ou for `0`, a API "
+            "retorna `601`."
+        ),
+        operation_id="abrangencia_filtro_modalidades",
+    )
+    def get(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+    ) -> Response:
+        """Retorna as modalidades acessíveis no ano letivo."""
+        return self._responder(
+            request,
+            login,
+            perfil,
+            considera_historico,
+            lambda historico, perfil_guid, q: FiltroSgpService().modalidades(
+                login,
+                perfil_guid,
+                historico,
+                q["anoLetivo"],
+                q["consideraNovasModalidades"],
+            ),
+        )
+
+
+class FiltroDresView(_FiltroSgpView):
+    """Consulta as DREs acessíveis ao perfil."""
+
+    campos = (
+        ("modalidade", ler_inteiro),
+        ("periodo", ler_inteiro),
+        ("anoLetivo", ler_inteiro),
+        ("filtro", _ler_filtro),
+    )
+
+    @extend_schema(
+        tags=_TAG_FILTRO,
+        parameters=[
+            _PARAM_LOGIN,
+            _PARAM_PERFIL_FILTRO,
+            _PARAM_CONSIDERA_HISTORICO,
+            _QUERY_MODALIDADE,
+            parametro_inteiro("periodo", 0),
+            parametro_inteiro("anoLetivo", 0),
+            _QUERY_FILTRO,
+        ],
+        responses={
+            200: DreFiltroSerializer(many=True),
+            204: None,
+            **_RESPOSTAS_FILTRO,
+        },
+        description=(
+            "Retorna as DREs disponíveis para o perfil."
+            "Filtra por ano letivo, modalidade, período, "
+            "nome ou código da DRE."
+        ),
+        operation_id="abrangencia_filtro_dres",
+    )
+    def get(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+    ) -> Response:
+        """Retorna as DREs acessíveis ao perfil."""
+        return self._responder(
+            request,
+            login,
+            perfil,
+            considera_historico,
+            lambda historico, perfil_guid, q: FiltroSgpService().dres(
+                login,
+                perfil_guid,
+                historico,
+                q["modalidade"],
+                q["periodo"],
+                q["anoLetivo"],
+                q["filtro"],
+            ),
+        )
+
+
+class FiltroUesView(_FiltroSgpView):
+    """Consulta as UEs acessíveis ao perfil em uma DRE."""
+
+    campos = (
+        ("modalidade", ler_inteiro),
+        ("periodo", ler_inteiro),
+        ("anoLetivo", ler_inteiro),
+        ("consideraNovasUEs", ler_booleano),
+        ("filtrarTipoEscolaPorAnoLetivo", ler_booleano),
+        ("filtro", _ler_filtro),
+        ("anosTurma", ler_lista),
+    )
+
+    @extend_schema(
+        tags=_TAG_FILTRO,
+        parameters=[
+            _PARAM_LOGIN,
+            _PARAM_PERFIL_FILTRO,
+            _PARAM_CONSIDERA_HISTORICO,
+            _PARAM_DRE_CODIGO,
+            _QUERY_MODALIDADE,
+            parametro_inteiro("periodo"),
+            parametro_inteiro("anoLetivo"),
+            parametro_booleano("consideraNovasUEs"),
+            parametro_booleano("filtrarTipoEscolaPorAnoLetivo"),
+            _QUERY_FILTRO,
+            _QUERY_ANOS_TURMA,
+        ],
+        responses={
+            200: UeFiltroSerializer(many=True),
+            204: None,
+            **_RESPOSTAS_FILTRO,
+        },
+        description=(
+            "Retorna as UES disponíveis para o perfil "
+            "na DRE informada. Filtrar por ano letivo, modalidade, período, "
+            "anos de turma, nome ou código da UE."
+        ),
+        operation_id="abrangencia_filtro_ues",
+    )
+    def get(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+        dre_codigo: str,
+    ) -> Response:
+        """Retorna as UEs da DRE no alcance."""
+        return self._responder(
+            request,
+            login,
+            perfil,
+            considera_historico,
+            lambda historico, perfil_guid, q: FiltroSgpService().ues(
+                login,
+                perfil_guid,
+                historico,
+                dre_codigo,
+                q["modalidade"],
+                q["periodo"],
+                q["anoLetivo"],
+                q["consideraNovasUEs"],
+                q["filtrarTipoEscolaPorAnoLetivo"],
+                q["filtro"],
+                q["anosTurma"],
+            ),
+        )

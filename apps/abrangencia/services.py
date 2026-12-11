@@ -4,9 +4,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from django.conf import settings
+from django.db.models import Q
 
 from apps.abrangencia.constants import (
     GRUPO_COMUNICADOS_UE,
+    MSG_PERFIL_SEM_NIVEL,
+    MSG_SEM_POSSE,
     ORIGEM_ATRIBUICAO_AULA,
     ORIGEM_CARGO_BASE,
     ORIGEM_CARGO_SOBREPOSTO,
@@ -14,11 +17,15 @@ from apps.abrangencia.constants import (
     TIPO_RESOLUCAO_COMPACTA,
     TIPO_RESOLUCAO_DETALHES,
     TipoAbrangencia,
+    TipoPerfil,
 )
 from apps.abrangencia.models import (
     AbrangenciaResolvida,
+    AbrangenciaTurma,
     Perfil,
     PerfilVinculoFuncional,
+    UsuarioAbrangenciaSistema,
+    UsuarioPerfil,
     UsuarioPorPerfil,
     VinculoFuncional,
 )
@@ -74,6 +81,10 @@ Codigos = list[str | None]
 
 class PerfilInexistenteError(Exception):
     """O GUID informado nao tem linha em `public.perfil`."""
+
+
+class NivelAcessoNaoEncontradoError(Exception):
+    """O login nao tem nivel de acesso no perfil; a mensagem diz o motivo."""
 
 
 def _sem_nulos(codigos: Codigos) -> list[str]:
@@ -354,6 +365,117 @@ class AbrangenciaService:
                 }
             )
         return list(usuarios.values())
+
+    def nivel_acesso_vigente(
+        self, login: str, perfil_guid: str
+    ) -> dict[str, Any]:
+        """Monta o nível de acesso do login no perfil.
+
+        Args:
+            login: Login do usuário.
+            perfil_guid: GUID do perfil.
+
+        Returns:
+            `tipo`, `tipo_perfil`, `dres` e `ues`. A posse vem de
+            `usuario_perfil` no ano letivo, porque o vínculo de quem perdeu
+            o perfil continua vigente na consolidação, como no legado. No
+            nível SME as listas vêm vazias; nos níveis DRE e UE, `dres` são
+            as DREs dos vínculos vigentes de DRE e `ues` as UEs dos vínculos
+            de UE e de turma, com os códigos ordenados. DRE e
+            UE só entram com turma não histórica, como no NovoSGP. Sem
+            vínculo vigente, as listas vêm vazias.
+
+        Raises:
+            PerfilInexistenteError: O perfil não existe.
+            NivelAcessoNaoEncontradoError: O `tipo` do perfil é nulo ou o
+                login não tem o perfil no ano letivo.
+        """
+        tipos = list(
+            Perfil.objects.filter(perfil_guid=perfil_guid).values_list(
+                "tipo", flat=True
+            )[:1]
+        )
+        if not tipos:
+            raise PerfilInexistenteError(perfil_guid)
+        tipo = tipos[0]
+        if tipo is None:
+            raise NivelAcessoNaoEncontradoError(MSG_PERFIL_SEM_NIVEL)
+        ano = self._ano_letivo()
+        if not UsuarioPerfil.objects.filter(
+            login=login, perfil_guid=perfil_guid, ano_letivo=ano
+        ).exists():
+            raise NivelAcessoNaoEncontradoError(MSG_SEM_POSSE)
+        nivel = TipoPerfil(tipo)
+        dres: list[str] = []
+        ues: list[dict[str, str]] = []
+        if nivel != TipoPerfil.SME:
+            vinculos = self._vinculos_vigentes(login, perfil_guid)
+            dres = self._dres_dos_vinculos(vinculos)
+            ues = self._ues_dos_vinculos(vinculos)
+        return {
+            "tipo": nivel.value,
+            "tipo_perfil": nivel.name,
+            "dres": dres,
+            "ues": ues,
+        }
+
+    def _vinculos_vigentes(
+        self, login: str, perfil_guid: str
+    ) -> list[tuple[int | None, int | None, int | None]]:
+        """Lê `(dre_id, ue_id, turma_id)` dos vínculos não históricos.
+
+        Returns:
+            Só as linhas com algum id.
+        """
+        return list(
+            UsuarioAbrangenciaSistema.objects.filter(
+                login=login, perfil_guid=perfil_guid, historico=False
+            )
+            .filter(
+                Q(dre_id__isnull=False)
+                | Q(ue_id__isnull=False)
+                | Q(turma_id__isnull=False)
+            )
+            .values_list("dre_id", "ue_id", "turma_id")
+        )
+
+    def _dres_dos_vinculos(
+        self, vinculos: list[tuple[int | None, int | None, int | None]]
+    ) -> list[str]:
+        """Códigos das DREs dos vínculos de DRE com turma vigente."""
+        ids = {dre for dre, ue, turma in vinculos if dre and not (ue or turma)}
+        if not ids:
+            return []
+        codigos = (
+            AbrangenciaTurma.objects.filter(
+                dre_id__in=ids, historica=False, dre_codigo__isnull=False
+            )
+            .values_list("dre_codigo", flat=True)
+            .distinct()
+        )
+        return sorted(codigos)
+
+    def _ues_dos_vinculos(
+        self, vinculos: list[tuple[int | None, int | None, int | None]]
+    ) -> list[dict[str, str]]:
+        """DRE e UE dos vínculos de UE e de turma, com turma vigente."""
+        ues = {ue for dre, ue, turma in vinculos if ue and not (dre or turma)}
+        turmas = {turma for _, _, turma in vinculos if turma}
+        if not ues and not turmas:
+            return []
+        pares = (
+            AbrangenciaTurma.objects.filter(
+                Q(ue_id__in=ues) | Q(turma_id__in=turmas),
+                historica=False,
+                dre_codigo__isnull=False,
+                ue_codigo__isnull=False,
+            )
+            .values_list("dre_codigo", "ue_codigo")
+            .distinct()
+        )
+        return [
+            {"dre_codigo": dre, "ue_codigo": ue} for dre, ue in sorted(pares)
+        ]
 
     def _ano_letivo(self) -> int:
         """Resolve o ano letivo default do ambiente.

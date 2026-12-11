@@ -203,6 +203,56 @@ class DadosFuncionaisSerializer(serializers.Serializer):
     )
 
 
+class UeNivelAcessoSerializer(serializers.Serializer):
+    """Representa uma UE com a sua DRE."""
+
+    dre_codigo = serializers.CharField()
+    ue_codigo = serializers.CharField()
+
+
+class NivelAcessoVigenteSerializer(serializers.Serializer):
+    """Representa o nível de acesso de um login em um perfil."""
+
+    tipo = serializers.IntegerField()
+    tipo_perfil = serializers.CharField()
+    dres = serializers.ListField(child=serializers.CharField())
+    ues = UeNivelAcessoSerializer(many=True)
+
+
+class ModalidadeFiltroSerializer(serializers.Serializer):
+    """Representa uma modalidade do filtro."""
+
+    descricao = serializers.CharField()
+    id = serializers.IntegerField()
+
+
+class DreFiltroSerializer(serializers.Serializer):
+    """Representa uma DRE do filtro."""
+
+    abreviacao = serializers.CharField(allow_null=True)
+    codigo = serializers.CharField(allow_null=True)
+    nome = serializers.CharField(allow_null=True)
+    id = serializers.IntegerField()
+
+
+class UeFiltroSerializer(serializers.Serializer):
+    """Representa uma UE do filtro."""
+
+    codigo = serializers.CharField(allow_null=True)
+    nomeSimples = serializers.CharField()  # noqa: N815
+    tipoEscola = serializers.IntegerField()  # noqa: N815
+    id = serializers.IntegerField()
+    nome = serializers.CharField()
+    ehInfantil = serializers.BooleanField()  # noqa: N815
+
+
+class ErroNovoSgpSerializer(serializers.Serializer):
+    """Corpo do erro interno, no formato do NovoSGP."""
+
+    mensagens = serializers.ListField(child=serializers.CharField())
+    existemErros = serializers.BooleanField()  # noqa: N815
+
+
 class DreVigenteUsuarioSerializer(serializers.Serializer):
     """Representa a DRE vigente de um login."""
 

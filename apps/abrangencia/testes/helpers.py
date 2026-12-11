@@ -1,15 +1,23 @@
 """Helpers compartilhados pelos testes do domínio Abrangência."""
 
 from collections.abc import Iterable
+from datetime import timedelta
 from typing import Any
 from unittest import TestCase
 from unittest.mock import patch
+
+from django.utils import timezone
 
 from apps.abrangencia.constants import (
     ORIGEM_CARGO_BASE,
     TIPO_RESOLUCAO_COMPACTA,
 )
-from apps.abrangencia.models import AbrangenciaResolvida, VinculoFuncional
+from apps.abrangencia.models import (
+    AbrangenciaResolvida,
+    AbrangenciaTurma,
+    UsuarioAbrangenciaSistema,
+    VinculoFuncional,
+)
 
 _PERFIL_GUID = "2e89cf10-e42b-476f-8673-2dfbeeee3cd0"
 _LOGIN = "9999001"
@@ -66,6 +74,48 @@ def criar_vinculo(
         ue_tipo=1,
         ue_nome=ue_nome,
     )
+
+
+def criar_vinculo_sistema(
+    login: str = _LOGIN,
+    perfil_guid: str = _PERFIL_GUID,
+    *,
+    historico: bool = False,
+    **campos: object,
+) -> None:
+    """Cria um vínculo de `usuario_abrangencia_sistema`."""
+    atualizado_em = timezone.now() + timedelta(
+        microseconds=UsuarioAbrangenciaSistema.objects.count()
+    )
+    UsuarioAbrangenciaSistema.objects.create(
+        login=login,
+        perfil_guid=perfil_guid,
+        historico=historico,
+        atualizado_em=atualizado_em,
+        **campos,
+    )
+
+
+def criar_turma(turma_id: int, **campos: object) -> None:
+    """Cria uma turma com os dados informados para o teste."""
+    base: dict[str, object] = {
+        "turma_id": turma_id,
+        "dre_id": 1,
+        "dre_codigo": "100001",
+        "dre_abreviacao": "DRE - AA",
+        "dre_nome": "DRE FICTICIA AA",
+        "ue_id": 10,
+        "ue_codigo": "200001",
+        "ue_nome": "ESCOLA FICTICIA",
+        "tipo_escola": 1,
+        "ano_letivo": _ANO,
+        "ano": "1",
+        "modalidade_codigo": 5,
+        "semestre": 0,
+        "historica": False,
+    }
+    base.update(campos)
+    AbrangenciaTurma.objects.create(**base)
 
 
 class RedeSmeFalsa:

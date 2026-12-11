@@ -1,14 +1,16 @@
 """Testes dos modelos de leitura do domínio Abrangência."""
 
-from django.apps import apps
+from django.db.models import Model
 from django.test import TestCase
 
 from apps.abrangencia.models import (
     AbrangenciaResolvida,
+    AbrangenciaTurma,
     ParametroSistema,
     Perfil,
     PerfilVinculoFuncional,
     Sistema,
+    UsuarioAbrangenciaSistema,
     UsuarioPorPerfil,
     VinculoFuncional,
 )
@@ -61,6 +63,77 @@ class TestModelosNaoGerenciados(TestCase):
         self.assertFalse(VinculoFuncional._meta.managed)
         self.assertEqual(
             VinculoFuncional._meta.db_table, "usuario_vinculo_funcional"
+        )
+
+
+class TestModelosDoFiltroSgp(TestCase):
+    """Confere os models do filtro."""
+
+    def _colunas(self, model: type[Model]) -> dict[str, bool]:
+        return {
+            campo.column: campo.null for campo in model._meta.concrete_fields
+        }
+
+    def test_usuario_abrangencia_sistema(self) -> None:
+        """Garante tabela, colunas e nulos."""
+        self.assertFalse(UsuarioAbrangenciaSistema._meta.managed)
+        self.assertEqual(
+            UsuarioAbrangenciaSistema._meta.db_table,
+            "usuario_abrangencia_sistema",
+        )
+        self.assertEqual(
+            self._colunas(UsuarioAbrangenciaSistema),
+            {
+                "login": False,
+                "perfil_guid": False,
+                "ano_letivo": True,
+                "historico": False,
+                "atribuicao_cj_ativa": True,
+                "dre_codigo": True,
+                "ue_codigo": True,
+                "turma_codigo": True,
+                "dre_id": True,
+                "ue_id": True,
+                "turma_id": True,
+                "encerrado_em": True,
+                "atualizado_em": False,
+            },
+        )
+
+    def test_abrangencia_turma(self) -> None:
+        """Garante tabela, colunas e nulos."""
+        self.assertFalse(AbrangenciaTurma._meta.managed)
+        self.assertEqual(AbrangenciaTurma._meta.db_table, "abrangencia_turma")
+        self.assertEqual(AbrangenciaTurma._meta.pk.name, "turma_id")
+        self.assertEqual(
+            self._colunas(AbrangenciaTurma),
+            {
+                "dre_id": False,
+                "dre_codigo": True,
+                "ue_id": True,
+                "ue_codigo": True,
+                "turma_id": False,
+                "turma_codigo": True,
+                "ano_letivo": True,
+                "ano": True,
+                "nome": True,
+                "nome_filtro": True,
+                "modalidade_codigo": True,
+                "modalidade_nome": True,
+                "semestre": True,
+                "tipo_turma": True,
+                "tipo_turno": True,
+                "qt_duracao_aula": True,
+                "ensino_especial": True,
+                "historica": True,
+                "dt_fim_eol": True,
+                "ue_nome": True,
+                "tipo_escola": True,
+                "tipo_escola_sigla": True,
+                "dre_abreviacao": True,
+                "dre_nome": True,
+                "vinculos_encerrados": False,
+            },
         )
 
 

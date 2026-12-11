@@ -22,12 +22,23 @@ from apps.abrangencia.api.views import (
     DresNomeAbreviacaoView,
     PerfilView,
 )
+from apps.abrangencia.constants import (
+    GUID_PERFIL_CJ,
+    MSG_LOGIN_PERFIL_OBRIGATORIOS,
+    MSG_PERFIL_NAO_ENCONTRADO,
+    MSG_PERFIL_SEM_NIVEL,
+    MSG_SEM_POSSE,
+)
 from apps.abrangencia.integracao_eol import InstitucionalAPI, PedagogicoAPI
 from apps.abrangencia.models import (
     Perfil,
     UsuarioPorPerfil,
 )
 from apps.abrangencia.rede_sme import RedeSmeIncompletaError
+from apps.abrangencia.services import (
+    NivelAcessoNaoEncontradoError,
+    PerfilInexistenteError,
+)
 from apps.abrangencia.testes.helpers import (
     criar_escopo,
     criar_vinculo,
@@ -1037,6 +1048,10 @@ class TestRotasNovasExigemApiKey(SimpleTestCase):
             ("get", "estrutura-vigente/000100"),
             ("post", "estrutura-vigente"),
             ("get", "usuarios/7000001/dre-vigente"),
+            (
+                "get",
+                f"usuarios/7000001/perfil/{_PERFIL_GUID}/nivel-acesso-vigente",
+            ),
             ("get", f"usuarios/7000001/{_ROTA_DADOS_FUNCIONAIS}"),
         ]
 
@@ -1177,7 +1192,7 @@ _ESTRUTURA_FICTICIA = {
     API_KEY=_API_KEY, API_KEY_HEADER="X-API-Key", CACHES=_CACHE_LOCAL
 )
 class TestCacheDosRepasses(SimpleTestCase):
-    """Garante o cache de retorno e retorno, com o TTL do legado, e retorno sem."""
+    """Garante o cache dos repasses, com o TTL do legado."""
 
     def setUp(self) -> None:
         """Prepara um client autenticado e o cache limpo."""
@@ -1388,8 +1403,87 @@ class TestDreVigenteView(TestCase):
 
 
 @override_settings(API_KEY=_API_KEY, API_KEY_HEADER="X-API-Key")
+@patch("apps.abrangencia.api.views.AbrangenciaService")
+class TestNivelAcessoVigenteView(SimpleTestCase):
+    """Testes do `nivel-acesso-vigente` de um login e perfil."""
+
+    def setUp(self) -> None:
+        """Autentica o cliente."""
+        self.client = APIClient()
+        self.client.credentials(HTTP_X_API_KEY=_API_KEY)
+
+    def _consultar(self, login: str, perfil: str = _PERFIL_GUID) -> Any:
+        return self.client.get(
+            f"{_BASE}/usuarios/{login}/perfil/{perfil}/nivel-acesso-vigente"
+        )
+
+    def test_nivel_responde_200_com_o_payload_do_service(
+        self, service: MagicMock
+    ) -> None:
+        """Garante o corpo do service, sem alteração."""
+        corpo = {
+            "tipo": 2,
+            "tipo_perfil": "DRE",
+            "dres": ["900100"],
+            "ues": [{"dre_codigo": "900200", "ue_codigo": "900201"}],
+        }
+        service.return_value.nivel_acesso_vigente.return_value = corpo
+
+        resposta = self._consultar(_LOGIN)
+
+        self.assertEqual(resposta.status_code, status.HTTP_200_OK)
+        self.assertEqual(resposta.json(), corpo)
+        service.return_value.nivel_acesso_vigente.assert_called_once_with(
+            _LOGIN, _PERFIL_GUID
+        )
+
+    def test_sem_nivel_responde_404_com_o_motivo(
+        self, service: MagicMock
+    ) -> None:
+        """Garante 404 com o texto de cada motivo."""
+        motivos = (
+            (PerfilInexistenteError(_PERFIL_GUID), MSG_PERFIL_NAO_ENCONTRADO),
+            (
+                NivelAcessoNaoEncontradoError(MSG_PERFIL_SEM_NIVEL),
+                MSG_PERFIL_SEM_NIVEL,
+            ),
+            (
+                NivelAcessoNaoEncontradoError(MSG_SEM_POSSE),
+                MSG_SEM_POSSE,
+            ),
+        )
+        for erro, mensagem in motivos:
+            with self.subTest(mensagem=mensagem):
+                service.return_value.nivel_acesso_vigente.side_effect = erro
+
+                resposta = self._consultar(_LOGIN)
+
+                self.assertEqual(
+                    resposta.status_code, status.HTTP_404_NOT_FOUND
+                )
+                self.assertEqual(resposta.json(), mensagem)
+                self.assertNotIn(_LOGIN, resposta.content.decode())
+
+    def test_login_ou_perfil_invalido_responde_400_sem_consultar(
+        self, service: MagicMock
+    ) -> None:
+        """Garante 400 com a mensagem do legado."""
+        for login, perfil in (("%20", _PERFIL_GUID), (_LOGIN, "abc")):
+            with self.subTest(login=login, perfil=perfil):
+                resposta = self._consultar(login, perfil)
+
+                self.assertEqual(
+                    resposta.status_code, status.HTTP_400_BAD_REQUEST
+                )
+                self.assertEqual(
+                    resposta.json(), MSG_LOGIN_PERFIL_OBRIGATORIOS
+                )
+        service.return_value.nivel_acesso_vigente.assert_not_called()
+
+
+@override_settings(API_KEY=_API_KEY, API_KEY_HEADER="X-API-Key")
 class TestDadosFuncionaisView(TestCase):
-    """Testes de `GET /usuarios/{codigo_rf}/dados-funcionais-...`"""
+    """Testes de `GET /usuarios/{codigo_rf}/dados-funcionais-...`."""
 
     def setUp(self) -> None:
         """Autentica o cliente."""

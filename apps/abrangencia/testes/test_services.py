@@ -1,22 +1,33 @@
 """Testes do servico do dominio Abrangencia."""
 
+from typing import Any
 from unittest.mock import patch
 
 from django.test import TestCase, override_settings
 
-from apps.abrangencia.constants import TipoAbrangencia
+from apps.abrangencia.constants import (
+    MSG_PERFIL_SEM_NIVEL,
+    MSG_SEM_POSSE,
+    TipoAbrangencia,
+    TipoPerfil,
+)
 from apps.abrangencia.models import (
     AbrangenciaResolvida,
     Perfil,
+    UsuarioAbrangenciaSistema,
+    UsuarioPerfil,
     UsuarioPorPerfil,
 )
 from apps.abrangencia.services import (
     AbrangenciaService,
+    NivelAcessoNaoEncontradoError,
     PerfilInexistenteError,
 )
 from apps.abrangencia.testes.helpers import (
     criar_escopo,
+    criar_turma,
     criar_vinculo,
+    criar_vinculo_sistema,
     usar_rede_sme,
 )
 
@@ -1091,3 +1102,279 @@ class TestDadosFuncionais(TestCase):
                 dados = self.service.dados_funcionais(login)
 
                 self.assertEqual(dados["unidadeExercicio"]["codigo"], esperado)
+
+
+@override_settings(ABRANGENCIA_ANO_LETIVO=_ANO)
+class TestNivelAcessoVigente(TestCase):
+    """Testes de `AbrangenciaService.nivel_acesso_vigente`."""
+
+    def setUp(self) -> None:
+        """Instancia o serviço com a rede falsa, que a rota não usa."""
+        usar_rede_sme(self)
+        self.service = AbrangenciaService()
+
+    def perfil(self, tipo: int | None, *, posse: bool = True) -> None:
+        """Cria o perfil consultado e, salvo `posse=False`, a posse no ano."""
+        Perfil.objects.create(
+            perfil_guid=_PERFIL_GUID, grupo_codigo=10, tipo=tipo
+        )
+        if posse:
+            UsuarioPerfil.objects.create(
+                login=_LOGIN, perfil_guid=_PERFIL_GUID, ano_letivo=_ANO
+            )
+
+    def consultar(self) -> dict:
+        """Consulta o nível do login no perfil."""
+        return self.service.nivel_acesso_vigente(_LOGIN, _PERFIL_GUID)
+
+    def catalogo(
+        self, turma_id: int, dre: int, ue: int, **campos: Any
+    ) -> None:
+        """Cria a turma com os códigos DRE e UE."""
+        codigos = {
+            "dre_codigo": f"{100000 + dre}",
+            "ue_codigo": f"{200000 + ue}",
+        }
+        criar_turma(
+            turma_id, dre_id=dre, ue_id=ue, **{**codigos, **campos}
+        )
+
+    def test_exemplo_da_rn13(self) -> None:
+        """Garante cada nível na sua lista e o vínculo histórico fora."""
+        self.perfil(TipoPerfil.DRE)
+        criar_vinculo_sistema(dre_id=1)
+        criar_vinculo_sistema(ue_id=20)
+        criar_vinculo_sistema(turma_id=30)
+        criar_vinculo_sistema(dre_id=9, historico=True)
+        self.catalogo(1, dre=1, ue=10)
+        self.catalogo(20, dre=2, ue=20)
+        self.catalogo(30, dre=3, ue=30)
+        self.catalogo(90, dre=9, ue=90)
+
+        with self.assertNumQueries(5):
+            resposta = self.consultar()
+
+        self.assertEqual(
+            resposta,
+            {
+                "tipo": 2,
+                "tipo_perfil": "DRE",
+                "dres": ["100001"],
+                "ues": [
+                    {"dre_codigo": "100002", "ue_codigo": "200020"},
+                    {"dre_codigo": "100003", "ue_codigo": "200030"},
+                ],
+            },
+        )
+
+    def test_dre_e_ue_so_com_turma_vigente(self) -> None:
+        """Garante DRE e UE fora das listas sem turma vigente."""
+        self.perfil(TipoPerfil.DRE)
+        criar_vinculo_sistema(dre_id=1)
+        criar_vinculo_sistema(ue_id=10)
+        self.catalogo(1, dre=1, ue=10, historica=True)
+        self.catalogo(2, dre=1, ue=10, historica=None)
+
+        resposta = self.consultar()
+
+        self.assertEqual((resposta["dres"], resposta["ues"]), ([], []))
+
+    def test_vinculo_de_ue_so_em_ues(self) -> None:
+        """Garante a UE do ABAE em `ues` e `dres` vazio."""
+        self.perfil(TipoPerfil.DRE)
+        criar_vinculo_sistema(ue_id=10)
+        self.catalogo(1, dre=1, ue=10)
+        self.catalogo(2, dre=1, ue=11)
+
+        resposta = self.consultar()
+
+        self.assertEqual(resposta["dres"], [])
+        self.assertEqual(
+            resposta["ues"],
+            [{"dre_codigo": "100001", "ue_codigo": "200010"}],
+        )
+
+    def test_cada_nivel_de_vinculo(self) -> None:
+        """Garante a tabela de níveis da spec, com uma turma vigente."""
+        self.catalogo(1, dre=1, ue=10)
+        self.catalogo(2, dre=2, ue=20, historica=True)
+        vazio: list = []
+        par_10 = [{"dre_codigo": "100001", "ue_codigo": "200010"}]
+        casos: list[tuple[str, dict[str, Any], list, list]] = [
+            ("turma vigente", {"turma_id": 1}, vazio, par_10),
+            ("turma historica", {"turma_id": 2}, vazio, vazio),
+            ("ue", {"ue_id": 10}, vazio, par_10),
+            ("ue so com turma historica", {"ue_id": 20}, vazio, vazio),
+            ("dre", {"dre_id": 1}, ["100001"], vazio),
+            ("dre so com turma historica", {"dre_id": 2}, vazio, vazio),
+            ("dre e ue sem turma", {"dre_id": 1, "ue_id": 10}, vazio, vazio),
+        ]
+        self.perfil(TipoPerfil.UE)
+        for nome, campos, dres, ues in casos:
+            with self.subTest(nome):
+                UsuarioAbrangenciaSistema.objects.all().delete()
+                criar_vinculo_sistema(**campos)
+                criar_vinculo_sistema(historico=True, **campos)
+
+                resposta = self.consultar()
+
+                self.assertEqual(resposta["dres"], dres)
+                self.assertEqual(resposta["ues"], ues)
+
+        for nivel in ({"dre_id": 2}, {"ue_id": 20}, {"turma_id": 1}):
+            with self.subTest(historico=nivel):
+                UsuarioAbrangenciaSistema.objects.all().delete()
+                criar_vinculo_sistema(dre_id=1, ue_id=10)
+                criar_vinculo_sistema(historico=True, **nivel)
+
+                resposta = self.consultar()
+
+                self.assertEqual((resposta["dres"], resposta["ues"]), ([], []))
+
+    def test_ordem_repeticao_e_codigo_nulo(self) -> None:
+        """Garante listas ordenadas, sem repetição e sem código nulo."""
+        self.perfil(TipoPerfil.DRE)
+        for vinculo in (
+            {"dre_id": 2},
+            {"dre_id": 1},
+            {"dre_id": 3},
+            {"ue_id": 21},
+            {"ue_id": 20},
+            {"turma_id": 5},
+            {"ue_id": 40},
+        ):
+            criar_vinculo_sistema(**vinculo)
+        self.catalogo(1, dre=1, ue=10)
+        self.catalogo(2, dre=2, ue=21)
+        self.catalogo(3, dre=2, ue=21)
+        self.catalogo(4, dre=2, ue=20)
+        self.catalogo(5, dre=2, ue=20)
+        self.catalogo(6, dre=3, ue=30, dre_codigo=None)
+        self.catalogo(7, dre=4, ue=40, ue_codigo=None)
+
+        resposta = self.consultar()
+
+        self.assertEqual(resposta["dres"], ["100001", "100002"])
+        self.assertEqual(
+            resposta["ues"],
+            [
+                {"dre_codigo": "100002", "ue_codigo": "200020"},
+                {"dre_codigo": "100002", "ue_codigo": "200021"},
+            ],
+        )
+
+    def test_sem_posse_no_ano_levanta_sem_posse(self) -> None:
+        """Garante o 404 sem posse no ano, mesmo com vínculo vigente."""
+        sem_posse = "O login não possui este perfil."
+        self.assertEqual(MSG_SEM_POSSE, sem_posse)
+        outro_perfil = "3e89cf10-e42b-476f-8673-2dfbeeee3cd0"
+        casos: list[tuple[str, dict[str, Any]]] = [
+            ("sem posse", {}),
+            ("outro ano", {"ano_letivo": _ANO - 1}),
+            ("outro login", {"login": "9999002"}),
+            ("outro perfil", {"perfil_guid": outro_perfil}),
+        ]
+        self.perfil(TipoPerfil.SME, posse=False)
+        criar_vinculo_sistema(dre_id=1)
+        criar_vinculo_sistema(ue_id=10)
+        self.catalogo(1, dre=1, ue=10)
+        for tipo in TipoPerfil:
+            for nome, campos in casos:
+                with self.subTest(tipo=tipo.name, caso=nome):
+                    Perfil.objects.update(tipo=tipo)
+                    UsuarioPerfil.objects.all().delete()
+                    if campos:
+                        posse = {
+                            "login": _LOGIN,
+                            "perfil_guid": _PERFIL_GUID,
+                            "ano_letivo": _ANO,
+                            **campos,
+                        }
+                        UsuarioPerfil.objects.create(**posse)
+
+                    with self.assertRaisesMessage(
+                        NivelAcessoNaoEncontradoError, sem_posse
+                    ):
+                        self.consultar()
+
+    def test_posse_sem_vinculo_vigente_devolve_listas_vazias(self) -> None:
+        """Garante listas vazias para quem tem a posse."""
+        casos: list[tuple[str, dict[str, Any]]] = [
+            ("sem vinculo", {}),
+            ("so historico", {"dre_id": 1, "historico": True}),
+            ("outro login", {"login": "9999002", "dre_id": 1}),
+            (
+                "outro perfil",
+                {
+                    "perfil_guid": "3e89cf10-e42b-476f-8673-2dfbeeee3cd0",
+                    "dre_id": 1,
+                },
+            ),
+            ("cadastro sem id", {"ano_letivo": _ANO}),
+            ("turma apagada", {"turma_id": 900}),
+        ]
+        self.catalogo(1, dre=1, ue=10)
+        self.perfil(TipoPerfil.DRE)
+        for tipo in (TipoPerfil.DRE, TipoPerfil.UE):
+            for nome, campos in casos:
+                with self.subTest(tipo=tipo.name, caso=nome):
+                    Perfil.objects.update(tipo=tipo)
+                    UsuarioAbrangenciaSistema.objects.all().delete()
+                    if campos:
+                        criar_vinculo_sistema(**campos)
+
+                    self.assertEqual(
+                        self.consultar(),
+                        {
+                            "tipo": tipo.value,
+                            "tipo_perfil": tipo.name,
+                            "dres": [],
+                            "ues": [],
+                        },
+                    )
+
+    def test_sme_com_posse_nao_le_vinculos(self) -> None:
+        """Garante as listas vazias do SME só com perfil e posse."""
+        self.perfil(TipoPerfil.SME)
+        self.catalogo(1, dre=1, ue=10)
+        for nome, vinculo in (("sem vinculo", {}), ("com dre", {"dre_id": 1})):
+            with self.subTest(nome):
+                if vinculo:
+                    criar_vinculo_sistema(**vinculo)
+
+                with self.assertNumQueries(2):
+                    resposta = self.consultar()
+
+                self.assertEqual(
+                    resposta,
+                    {"tipo": 1, "tipo_perfil": "SME", "dres": [], "ues": []},
+                )
+
+    def test_ue_de_dre_inteira_fica_nas_duas_listas(self) -> None:
+        """Garante a DRE em `dres` e a UE dela em `ues` (CA13, D24)."""
+        self.perfil(TipoPerfil.DRE)
+        criar_vinculo_sistema(dre_id=1)
+        criar_vinculo_sistema(ue_id=10)
+        self.catalogo(1, dre=1, ue=10)
+
+        resposta = self.consultar()
+
+        self.assertEqual(resposta["dres"], ["100001"])
+        self.assertEqual(
+            resposta["ues"],
+            [{"dre_codigo": "100001", "ue_codigo": "200010"}],
+        )
+
+    def test_perfil_inexistente_ou_sem_tipo(self) -> None:
+        """Garante os erros do perfil antes de olhar a posse."""
+        with self.subTest("perfil inexistente"), self.assertRaises(
+            PerfilInexistenteError
+        ):
+            self.consultar()
+
+        self.perfil(None)
+        criar_vinculo_sistema(dre_id=1)
+        with self.subTest("tipo nulo"), self.assertRaisesMessage(
+            NivelAcessoNaoEncontradoError, MSG_PERFIL_SEM_NIVEL
+        ):
+            self.consultar()
