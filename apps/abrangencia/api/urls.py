@@ -14,6 +14,10 @@ from apps.abrangencia.api.views import (
     DreVigenteView,
     EstruturaVigentePorDreView,
     EstruturaVigenteView,
+    FiltroAnosLetivosView,
+    FiltroDresView,
+    FiltroModalidadesView,
+    FiltroUesView,
     NivelAcessoVigenteView,
     PerfilView,
     PerfisUsuariosView,
@@ -76,6 +80,26 @@ urlpatterns = [
         "usuarios/<str:codigo_rf>/dados-funcionais-autenticacao-externa",
         DadosFuncionaisView.as_view(),
         name="dados-funcionais-autenticacao-externa",
+    ),
+    path(
+        "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/anos-letivos",
+        FiltroAnosLetivosView.as_view(),
+        name="filtro-anos-letivos",
+    ),
+    path(
+        "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/modalidades",
+        FiltroModalidadesView.as_view(),
+        name="filtro-modalidades",
+    ),
+    path(
+        "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/dres",
+        FiltroDresView.as_view(),
+        name="filtro-dres",
+    ),
+    path(
+        "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/dres/<str:dre_codigo>/ues",
+        FiltroUesView.as_view(),
+        name="filtro-ues",
     ),
     path("<str:id_perfil>", PerfilView.as_view(), name="perfil"),
 ]

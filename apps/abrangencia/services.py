@@ -1,15 +1,15 @@
 """Servicos do dominio Abrangencia."""
 
-import logging
 from collections.abc import Mapping
 from typing import Any
 
 from django.conf import settings
+from django.db.models import Q
 
 from apps.abrangencia.constants import (
     GRUPO_COMUNICADOS_UE,
     MSG_PERFIL_SEM_NIVEL,
-    MSG_SEM_POSSE_NO_ANO,
+    MSG_SEM_POSSE,
     ORIGEM_ATRIBUICAO_AULA,
     ORIGEM_CARGO_BASE,
     ORIGEM_CARGO_SOBREPOSTO,
@@ -21,15 +21,15 @@ from apps.abrangencia.constants import (
 )
 from apps.abrangencia.models import (
     AbrangenciaResolvida,
+    AbrangenciaTurma,
     Perfil,
     PerfilVinculoFuncional,
+    UsuarioAbrangenciaSistema,
     UsuarioPerfil,
     UsuarioPorPerfil,
     VinculoFuncional,
 )
 from apps.abrangencia.rede_sme import RedeSme, obter_rede_sme
-
-logger = logging.getLogger(__name__)
 
 _NIVEIS_VAZIOS_POR_TIPO_ABRANGENCIA: dict[int, frozenset[str]] = {
     TipoAbrangencia.PROFESSOR: frozenset({"idDres", "idUes", "idTurmas"}),
@@ -369,25 +369,27 @@ class AbrangenciaService:
     def nivel_acesso_vigente(
         self, login: str, perfil_guid: str
     ) -> dict[str, Any]:
-        """Monta o nível de acesso do login no perfil, no ano letivo.
+        """Monta o nível de acesso do login no perfil.
 
         Args:
             login: Login do usuário.
             perfil_guid: GUID do perfil.
 
         Returns:
-            `tipo`, `tipo_perfil`, `dres` e `ues`. Nível SME confere a
-            posse em `usuario_perfil` e devolve as listas vazias sem ler o
-            escopo. Nos níveis DRE e UE a linha COMPACTA prova a posse; sem
-            linha, `usuario_perfil` decide entre as listas vazias e o erro.
+            `tipo`, `tipo_perfil`, `dres` e `ues`. A posse vem de
+            `usuario_perfil` no ano letivo, porque o vínculo de quem perdeu
+            o perfil continua vigente na consolidação, como no legado. No
+            nível SME as listas vêm vazias; nos níveis DRE e UE, `dres` são
+            as DREs dos vínculos vigentes de DRE e `ues` as UEs dos vínculos
+            de UE e de turma, com os códigos ordenados. DRE e
+            UE só entram com turma não histórica, como no NovoSGP. Sem
+            vínculo vigente, as listas vêm vazias.
 
         Raises:
             PerfilInexistenteError: O perfil não existe.
             NivelAcessoNaoEncontradoError: O `tipo` do perfil é nulo ou o
                 login não tem o perfil no ano letivo.
-            httpx.HTTPError: O Institucional falhou ao buscar a DRE das UEs.
         """
-        ano = self._ano_letivo()
         tipos = list(
             Perfil.objects.filter(perfil_guid=perfil_guid).values_list(
                 "tipo", flat=True
@@ -398,20 +400,18 @@ class AbrangenciaService:
         tipo = tipos[0]
         if tipo is None:
             raise NivelAcessoNaoEncontradoError(MSG_PERFIL_SEM_NIVEL)
+        ano = self._ano_letivo()
+        if not UsuarioPerfil.objects.filter(
+            login=login, perfil_guid=perfil_guid, ano_letivo=ano
+        ).exists():
+            raise NivelAcessoNaoEncontradoError(MSG_SEM_POSSE)
         nivel = TipoPerfil(tipo)
         dres: list[str] = []
         ues: list[dict[str, str]] = []
-        escopo = None
         if nivel != TipoPerfil.SME:
-            escopo = self._dres_e_ues_do_usuario(login, perfil_guid, ano)
-        if escopo is not None:
-            dres, ues = escopo
-        elif not UsuarioPerfil.objects.filter(
-            login=login, perfil_guid=perfil_guid, ano_letivo=ano
-        ).exists():
-            raise NivelAcessoNaoEncontradoError(
-                MSG_SEM_POSSE_NO_ANO.format(ano=ano)
-            )
+            vinculos = self._vinculos_vigentes(login, perfil_guid)
+            dres = self._dres_dos_vinculos(vinculos)
+            ues = self._ues_dos_vinculos(vinculos)
         return {
             "tipo": nivel.value,
             "tipo_perfil": nivel.name,
@@ -419,91 +419,63 @@ class AbrangenciaService:
             "ues": ues,
         }
 
-    def _dres_e_ues_do_usuario(
-        self, login: str, perfil_guid: str, ano: int
-    ) -> tuple[list[str], list[dict[str, str]]] | None:
-        """Separa as DREs inteiras das UEs do tipo_resolucao COMPACTA.
-
-        Args:
-            login: Login do usuário.
-            perfil_guid: GUID do perfil.
-            ano: Ano letivo.
+    def _vinculos_vigentes(
+        self, login: str, perfil_guid: str
+    ) -> list[tuple[int | None, int | None, int | None]]:
+        """Lê `(dre_id, ue_id, turma_id)` dos vínculos não históricos.
 
         Returns:
-            As DREs inteiras e as UEs com a DRE, ordenadas e sem repetição;
-            `None` quando não há linha COMPACTA.
-
-        Raises:
-            httpx.HTTPError: O Institucional falhou.
+            Só as linhas com algum id.
         """
-        linhas = list(
-            AbrangenciaResolvida.objects.filter(
-                login=login,
-                perfil_guid=perfil_guid,
-                ano_letivo=ano,
-                tipo_resolucao=TIPO_RESOLUCAO_COMPACTA,
-            ).values(
-                "usuario_abrangencia_id",
-                "dre_codigo",
-                "ue_codigo",
-                "turma_codigo",
+        return list(
+            UsuarioAbrangenciaSistema.objects.filter(
+                login=login, perfil_guid=perfil_guid, historico=False
             )
+            .filter(
+                Q(dre_id__isnull=False)
+                | Q(ue_id__isnull=False)
+                | Q(turma_id__isnull=False)
+            )
+            .values_list("dre_id", "ue_id", "turma_id")
         )
-        if not linhas:
-            return None
-        dres: set[str] = set()
-        ues: set[str] = set()
-        turmas_sem_ue: set[tuple[int, str]] = set()
-        for linha in linhas:
-            if linha["ue_codigo"]:
-                ues.add(linha["ue_codigo"])
-            elif linha["turma_codigo"]:
-                turmas_sem_ue.add(
-                    (linha["usuario_abrangencia_id"], linha["turma_codigo"])
-                )
-            elif linha["dre_codigo"]:
-                dres.add(linha["dre_codigo"])
-        ues |= self._ues_do_detalhes(turmas_sem_ue)
-        dre_da_ue = self._rede_sme.dres_das_ues(sorted(ues)) if ues else {}
-        sem_dre = [ue for ue in ues if not dre_da_ue.get(ue)]
-        if sem_dre:
-            logger.warning(
-                "%d UE(s) do escopo sem DRE no MS-Institucional", len(sem_dre)
+
+    def _dres_dos_vinculos(
+        self, vinculos: list[tuple[int | None, int | None, int | None]]
+    ) -> list[str]:
+        """Códigos das DREs dos vínculos de DRE com turma vigente."""
+        ids = {dre for dre, ue, turma in vinculos if dre and not (ue or turma)}
+        if not ids:
+            return []
+        codigos = (
+            AbrangenciaTurma.objects.filter(
+                dre_id__in=ids, historica=False, dre_codigo__isnull=False
             )
-        pares = sorted((dre_da_ue[ue], ue) for ue in ues if dre_da_ue.get(ue))
-        return sorted(dres), [
-            {"dre_codigo": dre, "ue_codigo": ue} for dre, ue in pares
+            .values_list("dre_codigo", flat=True)
+            .distinct()
+        )
+        return sorted(codigos)
+
+    def _ues_dos_vinculos(
+        self, vinculos: list[tuple[int | None, int | None, int | None]]
+    ) -> list[dict[str, str]]:
+        """DRE e UE dos vínculos de UE e de turma, com turma vigente."""
+        ues = {ue for dre, ue, turma in vinculos if ue and not (dre or turma)}
+        turmas = {turma for _, _, turma in vinculos if turma}
+        if not ues and not turmas:
+            return []
+        pares = (
+            AbrangenciaTurma.objects.filter(
+                Q(ue_id__in=ues) | Q(turma_id__in=turmas),
+                historica=False,
+                dre_codigo__isnull=False,
+                ue_codigo__isnull=False,
+            )
+            .values_list("dre_codigo", "ue_codigo")
+            .distinct()
+        )
+        return [
+            {"dre_codigo": dre, "ue_codigo": ue} for dre, ue in sorted(pares)
         ]
-
-    def _ues_do_detalhes(self, turmas: set[tuple[int, str]]) -> set[str]:
-        """Lê a UE de cada turma do escopo pelo par no DETALHES.
-
-        Args:
-            turmas: Pares `(usuario_abrangencia_id, turma_codigo)` da
-                COMPACTA cuja linha veio sem UE.
-
-        Returns:
-            As UEs achadas; a turma sem par entra no log, sem o login.
-        """
-        if not turmas:
-            return set()
-        pares = {
-            (id_, turma): ue
-            for id_, turma, ue in AbrangenciaResolvida.objects.filter(
-                usuario_abrangencia_id__in={id_ for id_, _ in turmas},
-                tipo_resolucao=TIPO_RESOLUCAO_DETALHES,
-                turma_codigo__isnull=False,
-            ).values_list(
-                "usuario_abrangencia_id", "turma_codigo", "ue_codigo"
-            )
-            if ue
-        }
-        sem_par = [turma for turma in turmas if turma not in pares]
-        if sem_par:
-            logger.warning(
-                "%d turma(s) do escopo sem UE no DETALHES", len(sem_par)
-            )
-        return {pares[turma] for turma in turmas if turma in pares}
 
     def _ano_letivo(self) -> int:
         """Resolve o ano letivo default do ambiente.

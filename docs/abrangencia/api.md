@@ -79,9 +79,38 @@ RF sem vínculo responde 200 com os quatro `null`, como o legado.
 As rotas `usuarios/` aparecem no OpenAPI sob a tag `AbrangenciaUsuario`.
 
 `nivel-acesso-vigente` retorna `tipo` (1 SME, 2 DRE, 3 UE), `tipo_perfil` (`"SME"`, `"DRE"`, `"UE"`), `dres` e `ues`. SME devolve as duas listas vazias, que significa acesso a rede
-inteira. A posse do perfil no ano vem da linha COMPACTA nos tipos 2 e 3; sem
-linha, `usuario_perfil` decide entre as listas vazias e 404. No tipo 1 só
-`usuario_perfil` vale. Responde 404 com a mensagem do motivo.
+inteira. A posse é ter o perfil em `usuario_perfil` no ano letivo; sem ela,
+404, mesmo com vínculo. Nos tipos 2 e 3, as listas saem dos vínculos não
+históricos de DRE, UE ou turma em `usuario_abrangencia_sistema`, sem filtro
+de ano, e ficam vazias sem vínculo. Como
+`idDres` e `idUes` do `compacta-vigente`: `dres` são as DREs dos vínculos de
+DRE e `ues` DRE e UE dos vínculos de UE e das
+turmas não históricas dos vínculos de turma. DRE e UE consideram somente turma não histórica, como no NovoSGP. Só vínculo com `historico = false` conta. A UE
+vale quando a DRE dela está em `dres` ou o par está em `ues`. Responde 404 com
+a mensagem do motivo e não chama outro serviço (sem 503).
+
+### Filtro AbrangenciaHistorico
+
+Prefixo `/api/abrangencia/usuarios/login/{login}/perfil/{perfil}/{considera_historico}`, com `considera_historico` `true` ou `false`. Tag `AbrangenciaHistorico`; sem cache.
+
+| Método | Endpoint | Descrição |
+|---------|----------|-----------|
+| GET | `{prefixo}/anos-letivos` | Anos letivos do alcance, do maior ao menor (`anoMinimo`). Sempre traz o ano corrente. |
+| GET | `{prefixo}/modalidades` | Modalidades do alcance no ano (`anoLetivo`, `consideraNovasModalidades`). |
+| GET | `{prefixo}/dres` | DREs do alcance (`modalidade`, `periodo`, `anoLetivo`, `filtro`). |
+| GET | `{prefixo}/dres/{dre_codigo}/ues` | UEs da DRE no alcance (`modalidade`, `periodo`, `anoLetivo`, `consideraNovasUEs`, `filtrarTipoEscolaPorAnoLetivo`, `filtro`, `anosTurma` repetido). |
+
+Os nomes de query são exatamente esses. Inteiro ausente vale 0 e booleano ausente vale `false`. `filtro` com menos de 3 caracteres é ignorado.
+
+| Situação | Status | Corpo |
+|----------|--------|-------|
+| lista vazia (modalidades, DREs, UEs) | 204 | sem corpo |
+| modalidades sem `anoLetivo`, ou com 0 | 601 | `{"mensagens": ["O ano letivo deve ser informado para consulta das novas modalidades."], "existemErros": true}` |
+| login ou perfil inválido | 400 | `"Os parametros de login e perfil são obrigatórios"` |
+| `considera_historico` ou parâmetro inválido | 400 | `"O parâmetro {nome} é inválido."` |
+| modalidade ou tipo de escola fora do enum | 500 | `{"mensagens": ["Ocorreu um erro interno. Favor contatar o suporte."], "existemErros": true}` |
+
+Os 400 saem como string JSON. Os payloads seguem o NovoSGP: modalidades `{"descricao", "id"}`; DREs `{"abreviacao", "codigo", "nome", "id"}`; UEs `{"codigo", "nomeSimples", "tipoEscola", "id", "nome", "ehInfantil"}`.
 
 ### Usuários por perfil
 
