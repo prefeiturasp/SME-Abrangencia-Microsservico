@@ -5,7 +5,7 @@ from typing import Any
 
 from drf_spectacular.utils import OpenApiParameter
 
-_INTEIRO = re.compile(r"[+-]?[0-9]+")
+_INTEIRO = re.compile(r"[+-]?\d+", re.ASCII)
 
 
 class ParametroInvalidoError(ValueError):
