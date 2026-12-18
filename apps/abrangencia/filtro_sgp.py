@@ -1,7 +1,9 @@
-"""Filtro do NovoSGP: anos letivos, modalidades, DREs e UEs com histórico."""
+"""Filtros de abrangência vigente e histórica do NovoSGP."""
 
+import json
 import unicodedata
 from collections.abc import Iterable
+from itertools import batched
 from typing import Any
 
 from django.db.models import Exists, OuterRef, Q, QuerySet
@@ -12,14 +14,19 @@ from apps.abrangencia.constants import (
     DESCRICAO_MODALIDADE,
     FILTRO_TEXTO_LIMITE,
     FILTRO_TEXTO_MINIMO,
+    GUID_PERFIL_SUPERVISOR,
+    PARAMETRO_ANOS_TURMA_OCULTOS,
     PARAMETRO_MODALIDADES_OCULTAS,
     PARAMETRO_TIPOS_ESCOLA_OCULTOS,
     PERFIS_CJ,
+    SIGLA_MODALIDADE,
     SIGLA_TIPO_ESCOLA,
     SISTEMA_NOVO_SGP,
     TIPO_ESCOLA_SEM_SIGLA,
     TIPOS_ESCOLA_INFANTIL,
+    TIPOS_TURMA_ITINERARIO,
 )
+from apps.abrangencia.integracao_eol import PedagogicoAPI
 from apps.abrangencia.models import (
     AbrangenciaTurma,
     ParametroSistema,
@@ -44,9 +51,27 @@ def _chave_ordenacao_por_nome(texto: str, id_: int) -> tuple[str, str, int]:
 
 
 def _alcance(
-    login: str, perfil_guid: str, historico: bool
+    login: str,
+    perfil_guid: str,
+    historico: bool,
+    *,
+    dre_codigo: str = "",
+    exigir_turma_vigente: bool = True,
 ) -> QuerySet[AbrangenciaTurma]:
-    """Retorna as turmas acessíveis ao usuário pelo perfil informado."""
+    """Seleciona as turmas disponíveis por vínculo com DRE, UE ou turma.
+
+    Args:
+        login: Login do usuário.
+        perfil_guid: Identificador do perfil consultado.
+        historico: Se a consulta considera o histórico.
+        dre_codigo: Código da DRE. Vazio inclui todas as DREs. O filtro não se
+            aplica aos vínculos por UE.
+        exigir_turma_vigente: Se um vínculo direto vigente exige que a turma
+            também esteja vigente.
+
+    Returns:
+        Consulta das turmas disponíveis antes dos filtros pedagógicos.
+    """
     vinculos = UsuarioAbrangenciaSistema.objects.filter(
         login=login, perfil_guid=perfil_guid
     )
@@ -60,15 +85,16 @@ def _alcance(
         turma_id__isnull=False, historico=historico
     ).values("turma_id")
 
-    por_dre_ou_ue = Q(dre_id__in=dres) | Q(ue_id__in=ues)
-    if historico:
-        condicao = (Q(historica=True) & por_dre_ou_ue) | Q(turma_id__in=turmas)
-    else:
-        condicao = Q(historica=False) & (
-            por_dre_ou_ue | Q(turma_id__in=turmas)
-        )
+    por_dre = Q(dre_id__in=dres, historica=historico)
+    por_ue = Q(ue_id__in=ues, historica=historico)
+    por_turma = Q(turma_id__in=turmas)
+    if exigir_turma_vigente and not historico:
+        por_turma &= Q(historica=False)
+    por_dre_ou_turma = por_dre | por_turma
+    if dre_codigo:
+        por_dre_ou_turma &= Q(dre_codigo=dre_codigo)
     return AbrangenciaTurma.objects.filter(turma_id__isnull=False).filter(
-        condicao
+        por_dre_ou_turma | por_ue
     )
 
 
@@ -122,8 +148,229 @@ def _buscar(
     return [linha for linha in linhas if termo in (linha[campo] or "").upper()]
 
 
+def _anos_ocultos_educacao_infantil(ano_letivo: int) -> list[str]:
+    """Consulta os anos de turma ocultos na Educação Infantil.
+
+    Args:
+        ano_letivo: Ano letivo da configuração do NovoSGP.
+
+    Returns:
+        Anos de turma em texto ou lista vazia se não houver anos ocultos.
+
+    Raises:
+        json.JSONDecodeError: Se a configuração dos anos ocultos contiver JSON
+            inválido.
+    """
+    valor = (
+        ParametroSistema.objects.filter(
+            sistema_id=SISTEMA_NOVO_SGP,
+            nome=PARAMETRO_ANOS_TURMA_OCULTOS,
+            ano_letivo=ano_letivo,
+            ativo=True,
+        )
+        .values_list("valor", flat=True)
+        .first()
+    )
+    if not valor:
+        return []
+    return [str(ano) for ano in json.loads(valor).get("1", [])]
+
+
+def _montar_turma(turma: AbrangenciaTurma) -> dict[str, Any]:
+    """Monta os dados da turma para o filtro do NovoSGP.
+
+    Args:
+        turma: Turma do catálogo de abrangência.
+
+    Returns:
+        Dados da turma com a sigla da modalidade nos nomes de exibição. Se o
+            nome do filtro estiver vazio, usa o nome da turma.
+
+    Raises:
+        CodigoForaDoEnumError: Se a modalidade não for reconhecida.
+    """
+    modalidade = turma.modalidade_codigo or 0
+    if modalidade not in DESCRICAO_MODALIDADE:
+        raise CodigoForaDoEnumError(modalidade)
+    sigla = SIGLA_MODALIDADE.get(modalidade, DESCRICAO_MODALIDADE[modalidade])
+    nome = turma.nome or ""
+    return {
+        "ano": turma.ano,
+        "anoLetivo": turma.ano_letivo or 0,
+        "codigo": turma.turma_codigo,
+        "codigoModalidade": modalidade,
+        "modalidadeTurmaNome": f"{sigla} - {nome}",
+        "nome": turma.nome,
+        "semestre": turma.semestre or 0,
+        "ensinoEspecial": bool(turma.ensino_especial),
+        "id": turma.turma_id,
+        "tipoTurma": turma.tipo_turma or 0,
+        "nomeFiltro": f"{sigla} - {turma.nome_filtro or nome}",
+    }
+
+
+def _turmas_confirmadas_no_eol(
+    consulta: QuerySet[AbrangenciaTurma],
+) -> list[dict[str, Any]]:
+    """Confirma os códigos das turmas no EOL.
+
+    Args:
+        consulta: Turmas da UE que atendem aos filtros informados.
+
+    Returns:
+        Uma turma por código confirmado, em ordem de nome de exibição, com os
+            itinerários no fim da lista.
+
+    Raises:
+        CodigoForaDoEnumError: Se a modalidade não for reconhecida.
+        httpx.HTTPError: Se a consulta ao MS-Pedagógico falhar.
+    """
+    turmas_por_codigo: dict[str, AbrangenciaTurma] = {}
+    for turma in consulta.only(
+        "turma_id",
+        "turma_codigo",
+        "nome",
+        "nome_filtro",
+        "ano",
+        "ano_letivo",
+        "modalidade_codigo",
+        "semestre",
+        "ensino_especial",
+        "tipo_turma",
+    ).order_by("nome", "turma_id"):
+        if turma.turma_codigo and turma.turma_codigo.isdecimal():
+            turmas_por_codigo.setdefault(turma.turma_codigo, turma)
+    if not turmas_por_codigo:
+        return []
+    api = PedagogicoAPI()
+    codigos_confirmados = {
+        str(item["codigo"])
+        for lote in batched(turmas_por_codigo, 500)
+        for item in api.listar_turmas([int(codigo) for codigo in lote])
+    }
+    turmas = [
+        _montar_turma(turma)
+        for codigo, turma in turmas_por_codigo.items()
+        if codigo in codigos_confirmados
+    ]
+    return sorted(
+        turmas,
+        key=lambda turma: (
+            turma["tipoTurma"] in TIPOS_TURMA_ITINERARIO,
+            _chave_ordenacao_por_nome(
+                turma["modalidadeTurmaNome"], turma["id"]
+            ),
+        ),
+    )
+
+
 class FiltroSgpService:
     """Consultas de abrangência vigente e histórica do NovoSGP."""
+
+    def semestres(
+        self,
+        login: str,
+        perfil_guid: str,
+        historico: bool,
+        dre_codigo: str,
+        ue_codigo: str,
+        ano_letivo: int,
+        modalidade: int,
+    ) -> list[int]:
+        """Lista os semestres disponíveis para o perfil.
+
+        Args:
+            login: Login do usuário.
+            perfil_guid: Identificador do perfil consultado.
+            historico: Se verdadeiro, consulta apenas o histórico. Caso
+                contrário, recorre ao histórico se não houver semestres
+                vigentes.
+            dre_codigo: Código da DRE. Não se aplica a vínculos por UE.
+            ue_codigo: Código da UE. Vazio inclui todas as UEs disponíveis.
+            ano_letivo: Ano letivo das turmas. Zero inclui todos os anos.
+            modalidade: Código da modalidade. Zero inclui todas.
+
+        Returns:
+            Semestres distintos em ordem crescente, sem zeros ou nulos.
+        """
+        for consultar_historico in (True,) if historico else (False, True):
+            consulta = _alcance(
+                login, perfil_guid, consultar_historico, dre_codigo=dre_codigo
+            )
+            consulta = _recortar(consulta, modalidade, 0, ano_letivo)
+            if ue_codigo:
+                consulta = consulta.filter(ue_codigo=ue_codigo)
+            semestres = list(
+                consulta.filter(semestre__isnull=False)
+                .exclude(semestre=0)
+                .order_by("semestre")
+                .values_list("semestre", flat=True)
+                .distinct()
+            )
+            if semestres:
+                return semestres
+        return []
+
+    def turmas(
+        self,
+        login: str,
+        perfil_guid: str,
+        historico: bool,
+        codigo_ue: str,
+        modalidade: int,
+        periodo: int,
+        ano_letivo: int,
+        tipos: list[int],
+        considera_novos_anos_infantil: bool,
+        anos_turma: list[str] | None,
+    ) -> list[dict[str, Any]]:
+        """Lista as turmas da UE disponíveis para o perfil.
+
+        Args:
+            login: Login do usuário.
+            perfil_guid: Identificador do perfil consultado.
+            historico: Se a consulta considera o histórico.
+            codigo_ue: Código da unidade educacional.
+            modalidade: Código da modalidade. Zero inclui todas.
+            periodo: Semestre da turma. Zero inclui todos.
+            ano_letivo: Ano letivo das turmas.
+            tipos: Códigos dos tipos de turma. Lista vazia inclui todos.
+            considera_novos_anos_infantil: Se inclui os anos de turma ocultos
+                pela configuração da Educação Infantil.
+            anos_turma: Anos de escolaridade a incluir. Sem filtro, considera
+                todos.
+
+        Returns:
+            Turmas confirmadas no EOL, sem repetição de código e com os
+            itinerários no fim da lista.
+
+        Raises:
+            CodigoForaDoEnumError: Se a modalidade não for reconhecida.
+            httpx.HTTPError: Se a consulta ao MS-Pedagógico falhar.
+            json.JSONDecodeError: Se a configuração dos anos ocultos contiver
+                JSON inválido.
+        """
+        consulta = _alcance(
+            login, perfil_guid, historico, exigir_turma_vigente=False
+        ).filter(ue_codigo=codigo_ue)
+        consulta = _recortar(consulta, modalidade, periodo, ano_letivo)
+        if tipos:
+            consulta = consulta.filter(tipo_turma__in=tipos)
+        if anos_turma:
+            consulta = consulta.filter(ano__in=anos_turma)
+        eh_supervisor = perfil_guid == GUID_PERFIL_SUPERVISOR
+        if not considera_novos_anos_infantil and (
+            eh_supervisor or modalidade in (0, 1)
+        ):
+            anos_ocultos = _anos_ocultos_educacao_infantil(ano_letivo)
+            if anos_ocultos:
+                consulta = consulta.exclude(
+                    Q(ano__in=anos_ocultos) | Q(ano__isnull=True),
+                    modalidade_codigo=1,
+                )
+                if eh_supervisor:
+                    consulta = consulta.exclude(ano__in=anos_ocultos)
+        return _turmas_confirmadas_no_eol(consulta)
 
     def anos_letivos(
         self,
@@ -132,7 +379,7 @@ class FiltroSgpService:
         historico: bool,
         ano_minimo: int,
     ) -> list[int]:
-        """Lista os anos letivos acessíveis do mais recente ao mais antigo.
+        """Lista os anos letivos disponíveis do mais recente ao mais antigo.
 
         Args:
             login: Login do usuário.
@@ -141,7 +388,7 @@ class FiltroSgpService:
             ano_minimo: Menor ano letivo a incluir entre as turmas.
 
         Returns:
-            Anos letivos acessíveis, incluindo o ano corrente. Para os
+            Anos letivos disponíveis, incluindo o ano corrente. Para os
             perfis de CJ em consulta histórica, inclui também os anos
             das atribuições, independentemente do ano mínimo.
         """
@@ -172,7 +419,7 @@ class FiltroSgpService:
         ano_letivo: int,
         considera_novas_modalidades: bool,
     ) -> list[dict[str, Any]]:
-        """Lista as modalidades acessíveis no ano letivo informado.
+        """Lista as modalidades disponíveis no ano letivo informado.
 
         Args:
             login: Login do usuário.
@@ -211,7 +458,8 @@ class FiltroSgpService:
                 {"descricao": DESCRICAO_MODALIDADE[codigo], "id": codigo}
             )
         return sorted(
-            resultado, key=lambda m: _chave_ordenacao_por_nome(m["descricao"], m["id"])
+            resultado,
+            key=lambda m: _chave_ordenacao_por_nome(m["descricao"], m["id"]),
         )
 
     def dres(
@@ -224,7 +472,7 @@ class FiltroSgpService:
         ano_letivo: int,
         filtro: str,
     ) -> list[dict[str, Any]]:
-        """Lista as DREs acessíveis ao usuário pelo perfil informado.
+        """Lista as DREs disponíveis para o perfil informado.
 
         Args:
             login: Login do usuário.
@@ -249,7 +497,9 @@ class FiltroSgpService:
             consulta.values(
                 "dre_abreviacao", "dre_codigo", "dre_nome", "dre_id"
             ).distinct(),
-            key=lambda d: _chave_ordenacao_por_nome(d["dre_nome"] or "", d["dre_id"]),
+            key=lambda d: _chave_ordenacao_por_nome(
+                d["dre_nome"] or "", d["dre_id"]
+            ),
         )
         if len(filtro) >= FILTRO_TEXTO_MINIMO:
             linhas = _buscar(linhas, filtro, "dre_codigo", "dre_nome")
@@ -278,7 +528,7 @@ class FiltroSgpService:
         filtro: str,
         anos_turma: list[str] | None,
     ) -> list[dict[str, Any]]:
-        """Lista as UEs acessíveis na DRE informada.
+        """Lista as UEs disponíveis na DRE informada.
 
         Args:
             login: Login do usuário.
@@ -334,7 +584,9 @@ class FiltroSgpService:
             consulta.values(
                 "ue_codigo", "ue_nome", "tipo_escola", "ue_id"
             ).distinct(),
-            key=lambda u: _chave_ordenacao_por_nome(u["ue_nome"] or "", u["ue_id"]),
+            key=lambda u: _chave_ordenacao_por_nome(
+                u["ue_nome"] or "", u["ue_id"]
+            ),
         )
         if len(filtro) >= FILTRO_TEXTO_MINIMO:
             linhas = _buscar(linhas, filtro, "ue_codigo", "ue_nome")
@@ -355,7 +607,10 @@ class FiltroSgpService:
             if sem_infantil and infantil:
                 continue
             resultado.append(self._montar_ue(linha, tipo, infantil))
-        return sorted(resultado, key=lambda u: _chave_ordenacao_por_nome(u["nome"], u["id"]))
+        return sorted(
+            resultado,
+            key=lambda u: _chave_ordenacao_por_nome(u["nome"], u["id"]),
+        )
 
     @staticmethod
     def _montar_ue(

@@ -23,7 +23,6 @@ from apps.abrangencia.api.views import (
     PerfilView,
 )
 from apps.abrangencia.constants import (
-    GUID_PERFIL_CJ,
     MSG_LOGIN_PERFIL_OBRIGATORIOS,
     MSG_PERFIL_NAO_ENCONTRADO,
     MSG_PERFIL_SEM_NIVEL,

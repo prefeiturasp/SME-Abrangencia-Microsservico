@@ -17,6 +17,8 @@ from apps.abrangencia.api.views import (
     FiltroAnosLetivosView,
     FiltroDresView,
     FiltroModalidadesView,
+    FiltroSemestresView,
+    FiltroTurmasView,
     FiltroUesView,
     NivelAcessoVigenteView,
     PerfilView,
@@ -100,6 +102,16 @@ urlpatterns = [
         "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/dres/<str:dre_codigo>/ues",
         FiltroUesView.as_view(),
         name="filtro-ues",
+    ),
+    path(
+        "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/semestres",
+        FiltroSemestresView.as_view(),
+        name="filtro-semestres",
+    ),
+    path(
+        "usuarios/login/<str:login>/perfil/<str:perfil>/<str:considera_historico>/turmas",
+        FiltroTurmasView.as_view(),
+        name="filtro-turmas",
     ),
     path("<str:id_perfil>", PerfilView.as_view(), name="perfil"),
 ]

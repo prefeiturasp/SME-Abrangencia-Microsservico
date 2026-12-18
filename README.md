@@ -12,6 +12,19 @@ Expoe, em contrato compativel com o legado, os perfis, vinculos funcionais e esc
 | `apps.autenticacao` | Autenticacao por API key | - |
 | `apps.core` | Health check e infraestrutura comum | `/api/abrangencia/` |
 
+### Filtros de semestres e turmas
+
+```http
+GET /api/abrangencia/usuarios/login/{login}/perfil/{perfil}/false/semestres?DreCodigo=100001&UeCodigo=200001&AnoLetivo=2025&modalidade=5
+GET /api/abrangencia/usuarios/login/{login}/perfil/{perfil}/true/turmas?codigoUe=200001&modalidade=5&Periodo=1&anoLetivo=2025&Tipos=1&Tipos=6&ConsideraNovosAnosInfantil=false&AnosTurma=1&AnosTurma=2
+```
+
+Semestres desconsidera o valor zero e tenta o histórico quando faltam opções vigentes.
+Turmas exige `codigoUe` e `anoLetivo` e confirma códigos no MS-Pedagógico. Sem resultados, as duas
+rotas respondem 204. Falhas de comunicação com o MS retornam 503.
+
+Em turmas, `anoLetivo` ausente ou zero gera 601. Valores vazios ou não inteiros geram 400.
+
 ### Modelos ETL Cobertos
 
 - `Perfil`

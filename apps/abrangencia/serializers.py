@@ -246,6 +246,22 @@ class UeFiltroSerializer(serializers.Serializer):
     ehInfantil = serializers.BooleanField()  # noqa: N815
 
 
+class TurmaFiltroSerializer(serializers.Serializer):
+    """Representa uma turma confirmada no EOL."""
+
+    ano = serializers.CharField(allow_null=True)
+    anoLetivo = serializers.IntegerField()
+    codigo = serializers.CharField()
+    codigoModalidade = serializers.IntegerField()
+    modalidadeTurmaNome = serializers.CharField()
+    nome = serializers.CharField(allow_null=True)
+    semestre = serializers.IntegerField()
+    ensinoEspecial = serializers.BooleanField()
+    id = serializers.IntegerField()
+    tipoTurma = serializers.IntegerField()
+    nomeFiltro = serializers.CharField()
+
+
 class ErroNovoSgpSerializer(serializers.Serializer):
     """Corpo do erro interno, no formato do NovoSGP."""
 

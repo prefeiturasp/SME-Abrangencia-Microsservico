@@ -73,6 +73,7 @@ SERIE_SONDAGEM_FIM = "6"
 
 SISTEMA_NOVO_SGP = 1000
 
+GUID_PERFIL_SUPERVISOR = "4ee1e074-37d6-e911-abd6-f81654fe895d"
 GUID_PERFIL_CJ = "41e1e074-37d6-e911-abd6-f81654fe895d"
 GUID_PERFIL_CJ_INFANTIL = "61e1e074-37d6-e911-abd6-f81654fe895d"
 PERFIS_CJ = frozenset({GUID_PERFIL_CJ, GUID_PERFIL_CJ_INFANTIL})
@@ -90,6 +91,8 @@ DESCRICAO_MODALIDADE = {
 }
 
 SIGLA_MODALIDADE = {1: "EI", 3: "EJA", 5: "EF", 6: "EM"}
+
+TIPOS_TURMA_ITINERARIO = frozenset({6, 7})
 
 SIGLA_TIPO_ESCOLA = {
     1: "EMEF",
@@ -124,6 +127,7 @@ TIPO_ESCOLA_SEM_SIGLA = 0
 
 TIPOS_ESCOLA_INFANTIL = frozenset({2, 10, 11, 12, 17, 18, 28, 30, 31, 33})
 
+PARAMETRO_ANOS_TURMA_OCULTOS = "anos_turma_ocultos_por_modalidade"
 PARAMETRO_TIPOS_ESCOLA_OCULTOS = "tipos_escola_ocultos_filtro"
 PARAMETRO_MODALIDADES_OCULTAS = "modalidades_ocultas_filtro"
 
@@ -135,6 +139,9 @@ ANO_CORTE_INFANTIL = 2020
 MSG_PARAMETRO_INVALIDO = "O parâmetro {nome} é inválido."
 MSG_ERRO_INTERNO_NOVO_SGP = (
     "Ocorreu um erro interno. Favor contatar o suporte."
+)
+MSG_ANO_LETIVO_TURMAS = (
+    "O ano letivo deve ser informado para a pesquisa de abrangência da turma."
 )
 MSG_ANO_LETIVO_MODALIDADES = (
     "O ano letivo deve ser informado para consulta das novas modalidades."
