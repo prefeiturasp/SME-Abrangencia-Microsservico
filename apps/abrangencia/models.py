@@ -213,7 +213,7 @@ class UsuarioAbrangenciaSistema(ModeloBase):
 
 
 class AbrangenciaTurma(ModeloBase):
-    """Vinculo de DRE, UE e turma. """
+    """Vinculo de DRE, UE e turma."""
 
     dre_id = models.BigIntegerField()
     dre_codigo = models.CharField(max_length=15, null=True, blank=True)

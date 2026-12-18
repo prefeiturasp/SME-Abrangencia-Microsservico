@@ -198,9 +198,7 @@ class DadosFuncionaisSerializer(serializers.Serializer):
     unidadesLotacao = UnidadeServidorSerializer(  # noqa: N815
         many=True, allow_null=True
     )
-    unidadeExercicio = UnidadeServidorSerializer(  # noqa: N815
-        allow_null=True
-    )
+    unidadeExercicio = UnidadeServidorSerializer(allow_null=True)  # noqa: N815
 
 
 class UeNivelAcessoSerializer(serializers.Serializer):
@@ -244,6 +242,22 @@ class UeFiltroSerializer(serializers.Serializer):
     id = serializers.IntegerField()
     nome = serializers.CharField()
     ehInfantil = serializers.BooleanField()  # noqa: N815
+
+
+class TurmaFiltroSerializer(serializers.Serializer):
+    """Representa uma turma confirmada no EOL."""
+
+    ano = serializers.CharField(allow_null=True)
+    anoLetivo = serializers.IntegerField()
+    codigo = serializers.CharField()
+    codigoModalidade = serializers.IntegerField()
+    modalidadeTurmaNome = serializers.CharField()
+    nome = serializers.CharField(allow_null=True)
+    semestre = serializers.IntegerField()
+    ensinoEspecial = serializers.BooleanField()
+    id = serializers.IntegerField()
+    tipoTurma = serializers.IntegerField()
+    nomeFiltro = serializers.CharField()
 
 
 class ErroNovoSgpSerializer(serializers.Serializer):
