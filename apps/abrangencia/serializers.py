@@ -198,9 +198,7 @@ class DadosFuncionaisSerializer(serializers.Serializer):
     unidadesLotacao = UnidadeServidorSerializer(  # noqa: N815
         many=True, allow_null=True
     )
-    unidadeExercicio = UnidadeServidorSerializer(  # noqa: N815
-        allow_null=True
-    )
+    unidadeExercicio = UnidadeServidorSerializer(allow_null=True)  # noqa: N815
 
 
 class UeNivelAcessoSerializer(serializers.Serializer):

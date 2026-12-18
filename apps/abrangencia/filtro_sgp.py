@@ -3,6 +3,7 @@
 import json
 import unicodedata
 from collections.abc import Iterable
+from datetime import date
 from itertools import batched
 from typing import Any
 
@@ -117,7 +118,8 @@ def _ocultos(nome: str, ano: int) -> frozenset[int] | None:
 
 def _ano_corrente() -> int:
     """Retorna o ano corrente no fuso horário."""
-    return timezone.localdate().year
+    hoje: date = timezone.localdate()
+    return hoje.year
 
 
 def _recortar(
