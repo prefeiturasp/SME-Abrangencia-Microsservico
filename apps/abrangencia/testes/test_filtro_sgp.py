@@ -17,8 +17,8 @@ from apps.abrangencia.filtro_sgp import (
     CodigoForaDoEnumError,
     FiltroSgpService,
     _alcance,
-    _ocultos,
     _chave_ordenacao_por_nome,
+    _ocultos,
 )
 from apps.abrangencia.models import (
     ParametroSistema,
@@ -189,7 +189,9 @@ class OrdemPtBrTest(SimpleTestCase):
         """Garante que acento e caixa não mudam a posição do texto."""
         itens = [(1, "EJA"), (2, "Educação"), (3, "abelha"), (4, "Ábaco")]
 
-        ordenados = sorted(itens, key=lambda i: _chave_ordenacao_por_nome(i[1], i[0]))
+        ordenados = sorted(
+            itens, key=lambda i: _chave_ordenacao_por_nome(i[1], i[0])
+        )
 
         self.assertEqual(
             [i[1] for i in ordenados],
@@ -198,8 +200,14 @@ class OrdemPtBrTest(SimpleTestCase):
 
     def test_empate_pelo_texto_original_e_pelo_id(self) -> None:
         """Garante o desempate pelo texto original e depois pelo id."""
-        self.assertLess(_chave_ordenacao_por_nome("A", 2), _chave_ordenacao_por_nome("a", 1))
-        self.assertLess(_chave_ordenacao_por_nome("a", 1), _chave_ordenacao_por_nome("a", 2))
+        self.assertLess(
+            _chave_ordenacao_por_nome("A", 2),
+            _chave_ordenacao_por_nome("a", 1),
+        )
+        self.assertLess(
+            _chave_ordenacao_por_nome("a", 1),
+            _chave_ordenacao_por_nome("a", 2),
+        )
 
 
 class CodigoForaDoEnumErrorTest(SimpleTestCase):

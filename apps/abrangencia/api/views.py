@@ -26,6 +26,7 @@ from apps.abrangencia.constants import (
     GUID_VAZIO,
     MSG_ABRANGENCIA_NAO_ENCONTRADA,
     MSG_ANO_LETIVO_MODALIDADES,
+    MSG_ANO_LETIVO_TURMAS,
     MSG_CODIGO_DRE_OBRIGATORIO,
     MSG_COMPORTAMENTO_INESPERADO,
     MSG_ERRO_INTERNO_NOVO_SGP,
@@ -61,6 +62,7 @@ from apps.abrangencia.serializers import (
     GrupoCargosSerializer,
     ModalidadeFiltroSerializer,
     NivelAcessoVigenteSerializer,
+    TurmaFiltroSerializer,
     UeFiltroSerializer,
     UsuarioPerfilsAbrangenciaSerializer,
 )
@@ -628,6 +630,7 @@ class _FiltroSgpView(APIView):
     """Atende às consultas dos filtros de abrangência do NovoSGP."""
 
     campos: tuple[tuple[str, Callable[[str, list[str]], Any]], ...] = ()
+    nomes_alternativos: dict[str, str] = {}
 
     def _regra_de_negocio(self, query: dict[str, Any]) -> str | None:
         """Retorna a mensagem da regra de negócio violada."""
@@ -641,6 +644,20 @@ class _FiltroSgpView(APIView):
         considera_historico: str,
         consultar: Callable[[bool, str, dict[str, Any]], list[Any]],
     ) -> Response:
+        """Valida os parâmetros e executa a consulta de abrangência.
+
+        Args:
+            request: Requisição com os filtros da consulta.
+            login: Login do usuário.
+            perfil: GUID do perfil consultado.
+            considera_historico: Valor da rota, "true" ou "false".
+            consultar: Função que recebe o indicador de histórico, o GUID
+                normalizado e os filtros convertidos.
+
+        Returns:
+            Resposta com os dados, 204 para lista vazia ou a mensagem
+            de erro correspondente à validação que falhou.
+        """
         try:
             if not login.strip() or _perfil_invalido(perfil):
                 raise _EntradaInvalidaError(MSG_LOGIN_PERFIL_OBRIGATORIOS)
@@ -652,7 +669,14 @@ class _FiltroSgpView(APIView):
                     MSG_PARAMETRO_INVALIDO.format(nome="considera_historico")
                 )
             query = {
-                nome: ler(nome, request.query_params.getlist(nome))
+                nome: ler(
+                    nome,
+                    request.query_params.getlist(
+                        nome
+                        if nome in request.query_params
+                        else self.nomes_alternativos.get(nome, nome)
+                    ),
+                )
                 for nome, ler in self.campos
             }
         except ParametroInvalidoError as exc:
@@ -679,8 +703,209 @@ class _FiltroSgpView(APIView):
         return Response(dados)
 
 
+def _ler_codigo_ue(nome: str, valores: list[str]) -> str:
+    """Valida o código obrigatório da UE.
+
+    Args:
+        nome: Nome do parâmetro na consulta.
+        valores: Valores recebidos para o parâmetro.
+
+    Returns:
+        Código da UE com os zeros à esquerda preservados.
+
+    Raises:
+        ParametroInvalidoError: Se o código estiver ausente ou em branco.
+    """
+    codigo = ler_texto(nome, valores)
+    if not codigo.strip():
+        raise ParametroInvalidoError(nome)
+    return codigo
+
+
+def _ler_tipos_turma(nome: str, valores: list[str]) -> list[int]:
+    """Lê os tipos de turma informados na consulta.
+
+    Args:
+        nome: Nome do parâmetro na consulta.
+        valores: Valores recebidos nas ocorrências do parâmetro.
+
+    Returns:
+        Códigos dos tipos de turma ou lista vazia se o filtro não foi
+            informado.
+
+    Raises:
+        ParametroInvalidoError: Se algum valor não for inteiro.
+    """
+    return [ler_inteiro(nome, [valor]) for valor in valores]
+
+
+_PARAMETROS_TURMAS_SEMESTRES = [
+    _PARAM_LOGIN,
+    _PARAM_PERFIL_FILTRO,
+    _PARAM_CONSIDERA_HISTORICO,
+    _QUERY_MODALIDADE,
+]
+
+
+class FiltroSemestresView(_FiltroSgpView):
+    """Semestres disponíveis para o login e perfil."""
+
+    nomes_alternativos = {"modalidade": "Modalidade"}
+    campos = (
+        ("DreCodigo", ler_texto),
+        ("UeCodigo", ler_texto),
+        ("AnoLetivo", ler_inteiro),
+        ("modalidade", ler_inteiro),
+    )
+
+    @extend_schema(
+        tags=_TAG_FILTRO,
+        operation_id="abrangencia_filtro_semestres",
+        description="Consulta o histórico se não houver semestres vigentes.",
+        parameters=[
+            *_PARAMETROS_TURMAS_SEMESTRES,
+            OpenApiParameter("DreCodigo", str),
+            OpenApiParameter("UeCodigo", str),
+            parametro_inteiro("AnoLetivo"),
+        ],
+        responses={
+            200: {"type": "array", "items": {"type": "integer"}},
+            204: None,
+            **_RESPOSTAS_FILTRO,
+        },
+    )
+    def get(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+    ) -> Response:
+        """Consulta os semestres disponíveis para o perfil.
+
+        Args:
+            request: Requisição com os filtros da consulta.
+            login: Login do usuário.
+            perfil: GUID do perfil consultado.
+            considera_historico: Valor da rota, "true" ou "false".
+
+        Returns:
+            Resposta com os semestres em ordem crescente ou 204 se não houver
+                semestres disponíveis.
+        """
+        return self._responder(
+            request,
+            login,
+            perfil,
+            considera_historico,
+            lambda historico, perfil_guid, q: FiltroSgpService().semestres(
+                login,
+                perfil_guid,
+                historico,
+                q["DreCodigo"],
+                q["UeCodigo"],
+                q["AnoLetivo"],
+                q["modalidade"],
+            ),
+        )
+
+
+class FiltroTurmasView(_FiltroSgpView, _RedeSmeView):
+    """Turmas da UE disponíveis para o login e perfil."""
+
+    dominio = PedagogicoAPI.nome
+    nomes_alternativos = {"anoLetivo": "AnoLetivo", "modalidade": "Modalidade"}
+    campos = (
+        ("codigoUe", _ler_codigo_ue),
+        ("modalidade", ler_inteiro),
+        ("Periodo", ler_inteiro),
+        ("anoLetivo", ler_inteiro),
+        ("Tipos", _ler_tipos_turma),
+        ("ConsideraNovosAnosInfantil", ler_booleano),
+        ("AnosTurma", ler_lista),
+    )
+
+    def _regra_de_negocio(self, query: dict[str, Any]) -> str | None:
+        """Verifica se o ano letivo foi informado.
+
+        Args:
+            query: Filtros da consulta após a conversão dos parâmetros.
+
+        Returns:
+            Mensagem de erro se o ano estiver ausente ou for zero. Caso
+                contrário, retorna None.
+        """
+        if query["anoLetivo"] == 0:
+            return MSG_ANO_LETIVO_TURMAS
+        return None
+
+    @extend_schema(
+        tags=_TAG_FILTRO,
+        operation_id="abrangencia_filtro_turmas",
+        description=(
+            "Lista as turmas da UE. Se `anoLetivo` estiver ausente ou "
+            "for zero, retorna `601` com a mensagem de negócio do NovoSGP."
+        ),
+        parameters=[
+            *_PARAMETROS_TURMAS_SEMESTRES,
+            OpenApiParameter("codigoUe", str, required=True),
+            parametro_inteiro("anoLetivo", required=True),
+            parametro_inteiro("Periodo"),
+            OpenApiParameter("Tipos", int, many=True, explode=True),
+            parametro_booleano("ConsideraNovosAnosInfantil"),
+            OpenApiParameter("AnosTurma", str, many=True, explode=True),
+        ],
+        responses={
+            200: TurmaFiltroSerializer(many=True),
+            204: None,
+            503: DetalheErroSerializer,
+            **_RESPOSTAS_FILTRO,
+        },
+    )
+    def get(
+        self,
+        request: Request,
+        login: str,
+        perfil: str,
+        considera_historico: str,
+    ) -> Response:
+        """Consulta as turmas da UE confirmadas pelo MS-Pedagógico.
+
+        Args:
+            request: Requisição com os filtros da consulta.
+            login: Login do usuário.
+            perfil: GUID do perfil consultado.
+            considera_historico: Valor da rota, "true" ou "false".
+
+        Returns:
+            Resposta com as turmas ou 204 se nenhuma for encontrada. Se o ano
+                letivo estiver ausente ou for zero, retorna 601.
+
+        Raises:
+            httpx.HTTPError: Se a consulta ao MS-Pedagógico falhar.
+        """
+        return self._responder(
+            request,
+            login,
+            perfil,
+            considera_historico,
+            lambda historico, perfil_guid, q: FiltroSgpService().turmas(
+                login,
+                perfil_guid,
+                historico,
+                q["codigoUe"],
+                q["modalidade"],
+                q["Periodo"],
+                q["anoLetivo"],
+                q["Tipos"],
+                q["ConsideraNovosAnosInfantil"],
+                q["AnosTurma"],
+            ),
+        )
+
+
 class FiltroAnosLetivosView(_FiltroSgpView):
-    """Consulta os anos letivos acessíveis ao perfil."""
+    """Consulta os anos letivos disponíveis para o perfil."""
 
     campos = (("anoMinimo", ler_inteiro),)
 
@@ -766,7 +991,7 @@ class FiltroModalidadesView(_FiltroSgpView):
         perfil: str,
         considera_historico: str,
     ) -> Response:
-        """Retorna as modalidades acessíveis no ano letivo."""
+        """Retorna as modalidades disponíveis no ano letivo."""
         return self._responder(
             request,
             login,
@@ -783,7 +1008,7 @@ class FiltroModalidadesView(_FiltroSgpView):
 
 
 class FiltroDresView(_FiltroSgpView):
-    """Consulta as DREs acessíveis ao perfil."""
+    """Consulta as DREs disponíveis para o perfil."""
 
     campos = (
         ("modalidade", ler_inteiro),
@@ -822,7 +1047,7 @@ class FiltroDresView(_FiltroSgpView):
         perfil: str,
         considera_historico: str,
     ) -> Response:
-        """Retorna as DREs acessíveis ao perfil."""
+        """Retorna as DREs disponíveis para o perfil."""
         return self._responder(
             request,
             login,
@@ -841,7 +1066,7 @@ class FiltroDresView(_FiltroSgpView):
 
 
 class FiltroUesView(_FiltroSgpView):
-    """Consulta as UEs acessíveis ao perfil em uma DRE."""
+    """Consulta as UEs disponíveis para o perfil em uma DRE."""
 
     campos = (
         ("modalidade", ler_inteiro),
